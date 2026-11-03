@@ -1,0 +1,184 @@
+[
+  {
+    "id": "Q01",
+    "question": "What is Retrieval-Augmented Generation (RAG)?",
+    "expected_answer": "RAG combines document retrieval with language generation.",
+    "relevant_files": [
+      "rag_with_headings.pdf",
+      "rag_basics.txt"
+    ],
+    "answerable": true
+  },
+  {
+    "id": "Q02",
+    "question": "How does retrieval contribute to a RAG system?",
+    "expected_answer": "Retrieval selects relevant passages from a document collection for the language model.",
+    "relevant_files": [
+      "rag_with_headings.pdf",
+      "rag_basics.txt"
+    ],
+    "answerable": true
+  },
+  {
+    "id": "Q03",
+    "question": "What is the purpose of reranking retrieved chunks?",
+    "expected_answer": "Reranking reorders retrieved candidates so the most relevant passages rank higher.",
+    "relevant_files": [
+      "rag_project_notes.docx",
+      "rag_retrieval_notes.html",
+      "rag_with_headings.pdf"
+    ],
+    "answerable": true
+  },
+  {
+    "id": "Q04",
+    "question": "Why is document chunking important in RAG?",
+    "expected_answer": "Chunking divides documents into passages that can be retrieved as relevant evidence.",
+    "relevant_files": [
+      "rag_project_notes.docx",
+      "rag_retrieval_notes.html",
+      "rag_basics.txt"
+    ],
+    "answerable": true
+  },
+  {
+    "id": "Q05",
+    "question": "What is the population of Mars City in 2099?",
+    "expected_answer": "",
+    "relevant_files": [],
+    "answerable": false
+  },
+  {
+    "id": "Q06",
+    "question": "What role does a language model play in RAG?",
+    "expected_answer": "The language model uses retrieved evidence to generate an answer.",
+    "relevant_files": [
+      "rag_with_headings.pdf",
+      "rag_basics.txt"
+    ],
+    "answerable": true
+  },
+  {
+    "id": "Q07",
+    "question": "What is the difference between retrieving documents and generating an answer?",
+    "expected_answer": "Retrieval finds relevant evidence, while generation uses that evidence to produce a response.",
+    "relevant_files": [
+      "rag_with_headings.pdf",
+      "rag_basics.txt"
+    ],
+    "answerable": true
+  },
+  {
+    "id": "Q08",
+    "question": "Why should a RAG answer be grounded in retrieved evidence?",
+    "expected_answer": "Grounding helps keep answers supported by the available documents rather than invented claims.",
+    "relevant_files": [
+      "rag_with_headings.pdf",
+      "rag_basics.txt"
+    ],
+    "answerable": true
+  },
+  {
+    "id": "Q09",
+    "question": "What is the purpose of evaluating retrieval quality?",
+    "expected_answer": "Retrieval evaluation measures whether relevant evidence is found and ranked effectively.",
+    "relevant_files": [
+      "rag_with_headings.pdf",
+      "rag_project_notes.docx"
+    ],
+    "answerable": true
+  },
+  {
+    "id": "Q10",
+    "question": "What does Recall@K measure in information retrieval?",
+    "expected_answer": "Recall@K measures the fraction of relevant items retrieved within the top K results.",
+    "relevant_files": [
+      "rag_with_headings.pdf"
+    ],
+    "answerable": true
+  },
+  {
+    "id": "Q11",
+    "question": "What does Mean Reciprocal Rank measure?",
+    "expected_answer": "MRR averages the reciprocal rank of the first relevant result across queries.",
+    "relevant_files": [
+      "rag_with_headings.pdf"
+    ],
+    "answerable": true
+  },
+  {
+    "id": "Q12",
+    "question": "How can OCR help process scanned PDF documents?",
+    "expected_answer": "OCR extracts machine-readable text from scanned document images.",
+    "relevant_files": [
+      "scanned_ocr_test.pdf",
+      "rag_project_notes.docx"
+    ],
+    "answerable": true
+  },
+  {
+    "id": "Q13",
+    "question": "What is the purpose of document metadata in retrieval?",
+    "expected_answer": "Metadata records document attributes that can help identify, organize, and trace retrieved evidence.",
+    "relevant_files": [
+      "rag_project_notes.docx",
+      "rag_retrieval_notes.html"
+    ],
+    "answerable": true
+  },
+  {
+    "id": "Q14",
+    "question": "Why might fixed-size chunks split related information apart?",
+    "expected_answer": "Fixed-size boundaries may divide related content that would be more useful together.",
+    "relevant_files": [
+      "rag_project_notes.docx",
+      "rag_retrieval_notes.html"
+    ],
+    "answerable": true
+  },
+  {
+    "id": "Q15",
+    "question": "Why can preserving document headings help retrieval?",
+    "expected_answer": "Headings provide structural context that can help interpret and locate relevant passages.",
+    "relevant_files": [
+      "rag_with_headings.pdf",
+      "rag_project_notes.docx"
+    ],
+    "answerable": true
+  },
+  {
+    "id": "Q16",
+    "question": "Which retrieval model achieved the highest accuracy on the official Mars City 2099 census?",
+    "expected_answer": "",
+    "relevant_files": [],
+    "answerable": false
+  },
+  {
+    "id": "Q17",
+    "question": "What is the exact population of Mars City in 2099?",
+    "expected_answer": "",
+    "relevant_files": [],
+    "answerable": false
+  },
+  {
+    "id": "Q18",
+    "question": "What is the name of the author of the RAG paper mentioned in the project documents?",
+    "expected_answer": "",
+    "relevant_files": [],
+    "answerable": false
+  },
+  {
+    "id": "Q19",
+    "question": "What was the measured production throughput of the deployed RAG system?",
+    "expected_answer": "",
+    "relevant_files": [],
+    "answerable": false
+  },
+  {
+    "id": "Q20",
+    "question": "What is the exact GPU memory consumption of the system during production inference?",
+    "expected_answer": "",
+    "relevant_files": [],
+    "answerable": false
+  }
+]

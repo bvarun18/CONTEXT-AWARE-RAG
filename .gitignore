@@ -1,0 +1,48 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Uploaded documents and generated indexes
+data/uploads/
+data/evaluation/results/
+
+# Generated model and vector artifacts
+*.faiss
+faiss.index
+
+# Frontend dependencies and build output
+frontend/node_modules/
+frontend/dist/
+
+# IDE and operating system
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Generated processed data
+data/processed/
+
+# Research paper collections and demo PDFs
+data/real_world_papers/
+data/presentation_demo/
+data/research_demo/
+
+# Source documents (keep small text/HTML fixtures)
+data/raw/*.pdf
+data/raw/*.docx
+
+# Additional generated vector indexes and metadata
+*.index
+*.jsonl
+# Backup copies of source files
+*.bak
+*_backup.py

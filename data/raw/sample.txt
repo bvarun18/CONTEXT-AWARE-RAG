@@ -1,0 +1,2 @@
+Context-aware RAG retrieves relevant information
+from documents and generates grounded answers.

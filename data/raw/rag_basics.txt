@@ -1,0 +1,9 @@
+RAG Basics
+
+Retrieval-Augmented Generation combines retrieval with language generation. The retriever searches a document collection for passages relevant to a question. The generator uses retrieved passages to create an answer.
+
+Indexing Notes
+A vector index stores embeddings for similarity search. Document metadata should preserve the source filename and location. A reliable pipeline should report failures instead of silently skipping files.
+
+Testing Notes
+Use questions whose answers are present in the source documents. Measure retrieval quality separately from answer quality. Compare approaches under the same dataset and model settings.
