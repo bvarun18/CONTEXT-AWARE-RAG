@@ -1,3 +1,4 @@
+
 from pathlib import Path
 from typing import Any
 import re
@@ -33,6 +34,7 @@ def build_document_records(
 
         for page_index, page in enumerate(pages):
             page_start_heading = current_heading
+
             extracted_page = (
                 extracted_pages[page_index]
                 if page_index < len(extracted_pages)
@@ -43,7 +45,10 @@ def build_document_records(
 
             # Preserve loader text, including OCR output, if the
             # structure analyzer found no usable text blocks.
-            if not page_blocks and extracted_page.get("text", "").strip():
+            if (
+                not page_blocks
+                and extracted_page.get("text", "").strip()
+            ):
                 records.append({
                     "document_id": document["document_id"],
                     "file_name": document["file_name"],
@@ -62,7 +67,8 @@ def build_document_records(
                         "source": "page_text_fallback",
                     },
                 })
-                
+
+            # Process the page's text blocks.
             for block in page_blocks:
                 block_text = block["text"].strip()
 
@@ -95,26 +101,35 @@ def build_document_records(
                         ),
                     },
                 })
-                        # Add separately structured PDF table records.
+
+            # Add separately structured PDF table records.
             for table in page.get("tables", []):
                 table_text = table.get("text", "").strip()
 
                 if not table_text:
                     continue
 
-                # Find the nearest matching table caption above this table.
                 table_bbox = table.get("bbox")
                 caption_text = None
+                caption_block_index = None
 
+                # Find the nearest matching caption either above
+                # or below the table. This handles floating tables.
                 if table_bbox:
-                    table_x0, table_y0, table_x1, table_y1 = table_bbox
+                    table_x0, table_y0, table_x1, table_y1 = (
+                        table_bbox
+                    )
+
                     caption_candidates = []
 
-                    for block in page_blocks:
+                    for block_index, block in enumerate(page_blocks):
                         block_text = block.get("text", "").strip()
                         block_bbox = block.get("bbox")
 
-                        if not block_bbox or not re.search(
+                        if not block_bbox:
+                            continue
+
+                        if not re.search(
                             r"\bTable\s+\d+\s*:",
                             block_text,
                             re.IGNORECASE,
@@ -123,19 +138,60 @@ def build_document_records(
 
                         bx0, by0, bx1, by1 = block_bbox
 
-                        if (
-                            by1 <= table_y0
-                            and max(bx0, table_x0) < min(bx1, table_x1)
-                        ):
+                        # Caption and table must overlap horizontally.
+                        horizontal_overlap = (
+                            max(bx0, table_x0)
+                            < min(bx1, table_x1)
+                        )
+
+                        if not horizontal_overlap:
+                            continue
+
+                        # Calculate the vertical distance whether
+                        # the caption is above or below the table.
+                        if by1 <= table_y0:
+                            vertical_gap = table_y0 - by1
+                        elif by0 >= table_y1:
+                            vertical_gap = by0 - table_y1
+                        else:
+                            vertical_gap = 0
+
+                        # Ignore captions that are too far away.
+                        if vertical_gap <= 100:
                             caption_candidates.append(
-                                (table_y0 - by1, block_text)
+                                (
+                                    vertical_gap,
+                                    block_index,
+                                    block_text,
+                                )
                             )
 
                     if caption_candidates:
-                        caption_text = min(
+                        nearest_caption = min(
                             caption_candidates,
                             key=lambda item: item[0],
-                        )[1]
+                        )
+
+                        caption_block_index = nearest_caption[1]
+                        caption_text = nearest_caption[2]
+
+                # Associate the table with the nearest preceding
+                # section heading in the analyzer's reading order.
+                table_section_heading = page_start_heading
+
+                if caption_block_index is not None:
+                    preceding_headings = [
+                        block
+                        for block in page_blocks[
+                            :caption_block_index
+                        ]
+                        if block.get("is_heading")
+                    ]
+
+                    if preceding_headings:
+                        table_section_heading = (
+                            preceding_headings[-1]["text"]
+                        )
 
                 # Include the caption in the table's searchable text.
                 if caption_text:
@@ -171,7 +227,7 @@ def build_document_records(
                     "file_type": document["file_type"],
                     "source_path": document["source_path"],
                     "page_number": page["page"],
-                    "section_heading": page_start_heading,
+                    "section_heading": table_section_heading,
                     "text": table_text,
                     "is_heading": False,
                     "metadata": {
@@ -182,6 +238,7 @@ def build_document_records(
                         "extraction_method": "pymupdf_table",
                     },
                 })
+
     elif extension == ".docx":
         sections = analyze_docx_structure(path)
 

@@ -8,6 +8,10 @@ from typing import Any
 
 from rank_bm25 import BM25Okapi
 
+from src.retrieval.cross_encoder_reranker import (
+    rerank_with_cross_encoder,
+)
+
 from src.ingestion.vector_index import MODEL_NAME, search_faiss_index
 from src.retrieval.reranker import rerank_candidates
 
@@ -222,6 +226,7 @@ def retrieve(
     expand_context: bool = False,
     context_neighbors: int = 1,
     hybrid_search: bool = False,
+    use_cross_encoder: bool = False,
 ) -> list[dict[str, Any]]:
     """Retrieve, rerank, and optionally expand evidence chunks."""
     if not isinstance(query, str) or not query.strip():
@@ -281,9 +286,18 @@ def retrieve(
     if not candidates:
         return []
 
-    reranked = rerank_candidates(query, candidates)
-    selected = reranked[:final_k]
+    if use_cross_encoder:
+        reranked = rerank_with_cross_encoder(
+            query=query,
+            candidates=candidates,
+        )
+    else:
+        reranked = rerank_candidates(
+            query=query,
+            candidates=candidates,
+        )
 
+    selected = reranked[:final_k]
     if not expand_context or not selected or context_neighbors == 0:
         return selected
 

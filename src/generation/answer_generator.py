@@ -357,27 +357,49 @@ def _is_explicit_abstention(answer: str) -> bool:
 
 def generate_answer(
     question: str,
-    top_k: int = 3,
+    top_k: int = 5,
+    candidate_k: int = 30,
+    use_cross_encoder: bool = True,
     model: str = DEFAULT_MODEL,
     ollama_url: str = DEFAULT_OLLAMA_URL,
     index_path: str = DEFAULT_INDEX_PATH,
     metadata_path: str = DEFAULT_METADATA_PATH,
 ) -> dict:
     """Retrieve evidence from the selected index and generate an answer."""
-    if not isinstance(question, str) or not question.strip():
-        raise ValueError("Question must be a non-empty string.")
 
-    if not isinstance(top_k, int) or isinstance(top_k, bool) or top_k < 1:
+    if not isinstance(question, str) or not question.strip():
+        raise ValueError("Question must not be empty.")
+
+    if (
+        not isinstance(top_k, int)
+        or isinstance(top_k, bool)
+        or top_k < 1
+    ):
         raise ValueError("top_k must be a positive integer.")
+
+    if (
+        not isinstance(candidate_k, int)
+        or isinstance(candidate_k, bool)
+        or candidate_k < 1
+    ):
+        raise ValueError("candidate_k must be a positive integer.")
+
+    if candidate_k < top_k:
+        raise ValueError("candidate_k must be greater than or equal to top_k.")
+
+    if not isinstance(use_cross_encoder, bool):
+        raise ValueError("use_cross_encoder must be a boolean.")
 
     chunks = retrieve(
         question,
         index_path=index_path,
         metadata_path=metadata_path,
+        candidate_k=candidate_k,
         final_k=top_k,
         expand_context=False,
         context_neighbors=1,
         hybrid_search=True,
+        use_cross_encoder=use_cross_encoder,
     )
 
     if not chunks:
