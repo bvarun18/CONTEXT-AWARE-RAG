@@ -96,21 +96,45 @@ def test_generic_comparison_retrieves_per_document(monkeypatch):
     docs = [{"upload_id": "a" * 32}, {"upload_id": "b" * 32}]
     monkeypatch.setattr(api, "list_documents", lambda: docs)
     calls = []
+    captured_gen = {}
 
     def fake_retrieve(**kwargs):
-        calls.append((kwargs["documents"][0]["upload_id"], kwargs["query"]))
         doc_id = kwargs["documents"][0]["upload_id"]
-        return [{"chunk_id": f"{doc_id}-1", "upload_id": doc_id, "section_heading": "Abstract", "text": "Summary"}]
+        query = kwargs["query"]
+        calls.append((doc_id, query))
+        tag = "method" if "methodology" in query else "abstract"
+        return [{
+            "chunk_id": f"{doc_id}-{tag}",
+            "upload_id": doc_id,
+            "section_heading": "Methodology" if tag == "method" else "Abstract",
+            "text": f"Summary {doc_id} {tag}",
+        }]
 
     monkeypatch.setattr(api, "retrieve_from_collection", fake_retrieve)
-    monkeypatch.setattr(api, "generate_answer", lambda question, **kwargs: {"answer": "ok"})
+    monkeypatch.setattr(
+        api,
+        "generate_answer",
+        lambda question, **kwargs: (captured_gen.update(kwargs) or {"answer": "ok"}),
+    )
     api.ask(api.AskRequest(
         question="what's difference between these selected projects",
         selected_upload_ids=["a" * 32, "b" * 32],
         top_k=3,
     ))
-    assert [c[0] for c in calls] == ["a" * 32, "b" * 32]
-    assert all("abstract" in c[1].lower() for c in calls)
+    doc_ids = [c[0] for c in calls]
+    assert doc_ids.count("a" * 32) == 2
+    assert doc_ids.count("b" * 32) == 2
+    assert any("abstract" in c[1].lower() for c in calls)
+    assert any("methodology" in c[1].lower() and "tools" in c[1].lower() for c in calls)
+    # 2 documents get 4 chunks total (2 per doc: overview + methodology/model/tools).
+    assert captured_gen["top_k"] == 4
+    assert len(captured_gen["retrieved_chunks"]) == 4
+    sections = [c["section_heading"] for c in captured_gen["retrieved_chunks"]]
+    assert sections.count("Abstract") == 2
+    assert sections.count("Methodology") == 2
+    assert [c["upload_id"] for c in captured_gen["retrieved_chunks"]] == [
+        "a" * 32, "a" * 32, "b" * 32, "b" * 32,
+    ]
 
 
 def test_typo_queries_detect_methodology_intent():

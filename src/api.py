@@ -163,8 +163,10 @@ def _resolve_followup_question(
 
 _GENERIC_COMPARISON_WORDS = {
     "compare", "comparison", "difference", "differences", "between",
-    "distinguish", "versus", "vs", "what", "whats", "what's", "are", "is",
-    "the", "these", "those", "this", "selected", "both", "all", "two",
+    "distinguish", "versus", "vs", "what", "whats", "s", "are", "is",
+    "the", "these", "those", "this", "them", "selected", "given", "uploaded",
+    "chosen", "both", "all", "two", "three", "four", "tell", "show",
+    "explain", "give", "me", "list",
     "project", "projects", "paper", "papers", "document", "documents",
     "doc", "docs", "file", "files", "model", "models", "system", "systems",
     "approach", "approaches", "and", "or", "of", "in", "their", "main", "key",
@@ -237,28 +239,60 @@ def ask(request: AskRequest):
         per_doc_comparison = (
             intent == "comparison" and len(documents) > 1 and len(facets) == 1
         )
-        pool_final_k = max(24, request.top_k * 4)
+        effective_top_k = (
+            max(request.top_k, min(len(documents) * 2, 8))
+            if per_doc_comparison
+            else request.top_k
+        )
+        pool_final_k = max(24, effective_top_k * 4)
 
         if per_doc_comparison:
             base_query = facets[0]
+            per_doc_k = max(12, effective_top_k * 2)
+            # Reserve balanced overview AND model/methodology/tools evidence per document
+            # for broad comparisons, or targeted evidence for specific comparisons.
             if _is_generic_comparison(base_query):
-                search_query = "abstract overview introduction proposed method framework"
+                sub_queries = [
+                    "abstract introduction overview purpose goal framework",
+                    "methodology method model architecture tools datasets metrics evaluation",
+                ]
             else:
-                search_query = f"{base_query} abstract overview method"
-            per_doc_k = max(12, request.top_k * 3)
+                sub_queries = [
+                    base_query,
+                    "abstract introduction overview purpose goal framework",
+                ]
             for doc in documents:
-                doc_pool = retrieve_from_collection(
-                    query=search_query,
-                    documents=[doc],
-                    candidate_k=candidate_k,
-                    final_k=per_doc_k,
-                    expand_context=False,
-                    hybrid_search=True,
-                    use_cross_encoder=True,
-                    exclude_instruction_examples=True,
-                )
-                total_candidates += len(doc_pool)
-                pools.append(doc_pool)
+                sub_pools = []
+                for sq in sub_queries:
+                    sp = retrieve_from_collection(
+                        query=sq,
+                        documents=[doc],
+                        candidate_k=candidate_k,
+                        final_k=per_doc_k,
+                        expand_context=False,
+                        hybrid_search=True,
+                        use_cross_encoder=True,
+                        exclude_instruction_examples=True,
+                    )
+                    total_candidates += len(sp)
+                    sub_pools.append(sp)
+                # Filter out non-content sections before interleaving overview + methods.
+                filtered_sub_pools = [
+                    select_passages([sq], [sp], per_doc_k)
+                    for sq, sp in zip(sub_queries, sub_pools)
+                ]
+                merged_doc_pool = []
+                seen_doc_keys = set()
+                for idx in range(max((len(sp) for sp in filtered_sub_pools), default=0)):
+                    for sp in filtered_sub_pools:
+                        if idx >= len(sp):
+                            continue
+                        chunk = sp[idx]
+                        key = chunk.get("chunk_id") or chunk.get("chunk_index") or chunk.get("text")
+                        if key not in seen_doc_keys:
+                            seen_doc_keys.add(key)
+                            merged_doc_pool.append(chunk)
+                pools.append(merged_doc_pool)
         else:
             for facet in facets:
                 query = facet
@@ -280,19 +314,42 @@ def ask(request: AskRequest):
                 total_candidates += len(pool)
                 pools.append(pool)
 
-        chunks = select_passages(
-            facets,
-            pools,
-            request.top_k,
-            balance_documents=(intent == "comparison" and len(documents) > 1),
-        )
+        if per_doc_comparison:
+            # Each doc pool is already filtered by select_passages and interleaved
+            # between overview and methodology/model/tools sub-queries; round-robin
+            # directly so re-scoring against a generic query cannot drop methods chunks.
+            chunks = []
+            seen_keys = set()
+            for rank in range(max((len(p) for p in pools), default=0)):
+                for pool in pools:
+                    if rank >= len(pool):
+                        continue
+                    chunk = pool[rank]
+                    key = chunk.get("chunk_id") or chunk.get("chunk_index") or chunk.get("text")
+                    if key not in seen_keys:
+                        seen_keys.add(key)
+                        chunks.append(chunk)
+                        if len(chunks) == effective_top_k:
+                            break
+                if len(chunks) == effective_top_k:
+                    break
+            # Group selected excerpts by document so [1],[2] belong to doc A and [3],[4] to doc B.
+            doc_order = {str(doc.get("upload_id")): i for i, doc in enumerate(documents)}
+            chunks.sort(key=lambda c: doc_order.get(str(c.get("upload_id")), len(doc_order)))
+        else:
+            chunks = select_passages(
+                facets,
+                pools,
+                effective_top_k,
+                balance_documents=(intent == "comparison" and len(documents) > 1),
+            )
         retrieval_ms = (time.perf_counter() - retrieval_start) * 1000
 
         # Step 4: Generate the grounded answer.
         settings = read_workspace_settings()
         response = generate_answer(
             normalized_generation_question,
-            top_k=request.top_k,
+            top_k=effective_top_k,
             model=settings["answer_model"],
             verifier_model=settings["verifier_model"],
             retrieved_chunks=chunks,

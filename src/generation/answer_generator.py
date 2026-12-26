@@ -567,6 +567,16 @@ Cited text: {cited_evidence}
             verdict = _parse_verifier_verdict(
                 raw_verdict, ("SUPPORTED", "UNSUPPORTED", "UNCERTAIN")
             ) or "UNCERTAIN"
+            if verdict == "SUPPORTED" and re.search(
+                r"\b(whereas the cited text|does not mention|doesn't mention|"
+                r"does not support|doesn't support|"
+                r"not mentioned in the cited|not present in the cited|"
+                r"not stated in the cited|not supported by|incorrectly states|"
+                r"contradicts the cited|cannot be verified from|no mention of)\b",
+                raw_verdict,
+                re.I,
+            ):
+                verdict = "UNSUPPORTED"
 
         except RuntimeError as exc:
             if feedback is not None:
@@ -603,6 +613,93 @@ def _sanitize_excerpt_citations(text: str, max_source_id: int) -> str:
     return re.sub(r"\[(\d+(?:\s*[-–,]\s*\d+)*)\]", _replace, text)
 
 
+def _missing_comparison_documents(
+    question: str,
+    answer: str,
+    sources: list[dict],
+    valid_source_ids: set[int],
+) -> list[str]:
+    """Return file names omitted from a multi-document comparison answer."""
+    from src.retrieval.evidence_selection import evidence_intent
+
+    if evidence_intent(question) != "comparison":
+        return []
+    files_by_id = {
+        source["citation_id"]: (source.get("file_name") or "").strip()
+        for source in sources
+        if (source.get("file_name") or "").strip()
+    }
+    distinct_files = set(files_by_id.values())
+    if len(distinct_files) < 2:
+        return []
+    cited_ids = {
+        source_id
+        for group in _application_citation_groups(answer, valid_source_ids)
+        for source_id in group
+    }
+    cited_files = {files_by_id[i] for i in cited_ids if i in files_by_id}
+    return sorted(distinct_files - cited_files)
+
+
+def _comparison_excerpts(question: str, sources: list[dict], model: str) -> dict | None:
+    """Build exact per-document comparison excerpts when synthesis misses a file."""
+    import unicodedata
+    from src.retrieval.evidence_selection import evidence_intent
+
+    if evidence_intent(question) != "comparison":
+        return None
+    by_file: dict[str, list[dict]] = {}
+    for source in sources:
+        fname = (source.get("file_name") or "").strip()
+        if fname:
+            by_file.setdefault(fname, []).append(source)
+    if len(by_file) < 2:
+        return None
+
+    sections_out = []
+    used = []
+    max_source_id = len(sources)
+    for fname, file_sources in by_file.items():
+        bullets = []
+        for source in file_sources[:2]:
+            citation = source["citation_id"]
+            raw = unicodedata.normalize("NFKC", str(source.get("text") or ""))
+            raw = re.sub(r"([A-Za-z])-\s+([a-z])", r"\1\2", raw)
+            text = _sanitize_excerpt_citations(" ".join(raw.split()), max_source_id)
+            sentences = [
+                part.strip()
+                for part in re.split(r"(?<=[.!?])\s+|(?<=[.!?])(?=[A-Z])", text)
+                if 5 <= len(part.split()) <= 100
+            ]
+            focused = [
+                part for part in sentences
+                if re.search(
+                    r"\b(we introduce|we propose|we present|framework|model|method|retriev|evaluat|metric|dataset|architecture|tool|system|approach|pipeline)\b",
+                    part,
+                    re.I,
+                )
+            ]
+            chosen = (focused or sentences)[:2]
+            if chosen:
+                bullets.extend(f"- {sent} [{citation}]" for sent in chosen)
+                used.append(source)
+        if bullets:
+            sections_out.append(f"{fname}:\n" + "\n".join(bullets))
+    if not sections_out:
+        return None
+    return {
+        "question": question,
+        "answer": "\n\n".join(sections_out),
+        "sources": used,
+        "model": model,
+        "grounded": True,
+        "answer_verified": True,
+        "answer_method": "source_excerpt",
+        "verification_status": "source_excerpt",
+        "unanswered_parts": [],
+    }
+
+
 def _build_prompt(
     question: str,
     chunks: list[dict],
@@ -624,7 +721,7 @@ def _build_prompt(
         items = "\n".join(f"- {item}" for item in information_requirements)
         requirements_block = f"\nCover these details when supported by the excerpts:\n{items}\n"
 
-    from src.retrieval.evidence_selection import question_facets
+    from src.retrieval.evidence_selection import evidence_intent, question_facets
     facets = question_facets(question)
     distinct_files = {
         (chunk.get("file_name") or "").strip()
@@ -637,12 +734,30 @@ def _build_prompt(
             "This question has multiple parts—answer EVERY part explicitly using the matching excerpts."
         )
     if len(distinct_files) > 1:
-        extra_rules.append(
-            "When comparing multiple documents, explicitly name each document's file name (for example, "
-            + " and ".join(sorted(distinct_files))
-            + ") and NEVER attribute features or terms from one document to a different document. "
-            "Do NOT write vague labels like 'the other project'."
+        ids_by_file: dict[str, list[str]] = {}
+        for index, chunk in enumerate(chunks, 1):
+            fname = (chunk.get("file_name") or "").strip()
+            if fname:
+                ids_by_file.setdefault(fname, []).append(f"[{index}]")
+        file_list = ", ".join(
+            f"{fname} ({', '.join(cids)})"
+            for fname, cids in sorted(ids_by_file.items())
         )
+        if evidence_intent(question) == "comparison":
+            extra_rules.append(
+                f"You MUST cover EVERY compared document separately: {file_list}. "
+                "For each document, briefly state its purpose/goal, model/architecture, "
+                "methodology/approach, and tools/datasets/metrics ONLY when stated in its excerpts. "
+                "Put each document's facts in separate bullets citing only that document's excerpt number (e.g., [1]). "
+                "End with 1-2 bullets comparing their key differences naming each document explicitly and citing both excerpt numbers. "
+                "Use the exact file names above; NEVER turn excerpt numbers like [3] or [4] into paper numbers. "
+                "NEVER attribute features from one document to another, and NEVER write vague labels like 'the other project'."
+            )
+        else:
+            extra_rules.append(
+                f"Explicitly name each document's file name ({file_list}) and NEVER attribute features "
+                "or terms from one document to a different document. Do NOT write vague labels like 'the other project'."
+            )
     extra_rules_text = "".join(
         f"{idx}. {rule}\n" for idx, rule in enumerate(extra_rules, start=8)
     )
@@ -1064,11 +1179,30 @@ def generate_answer(
             claims_verified = _verify_citation_support(
                 answer, sources, model=verifier_model, ollama_url=ollama_url, feedback=feedback)
             verified = claims_verified
+            missing_docs = _missing_comparison_documents(question, answer, sources, ids)
+            if verified and missing_docs:
+                verified = False
+                ids_by_file: dict[str, list[str]] = {}
+                for src in sources:
+                    fname = (src.get("file_name") or "").strip()
+                    if fname:
+                        ids_by_file.setdefault(fname, []).append(f"[{src['citation_id']}]")
+                expected_text = ", ".join(
+                    f"{fname} ({', '.join(cids)})" for fname, cids in sorted(ids_by_file.items())
+                )
+                feedback.append(
+                    f"Missing comparison document(s): {', '.join(missing_docs)}. "
+                    f"You MUST include grounded bullets and citations for EVERY document: {expected_text}."
+                )
             if verified and not _verify_question_coverage(question, answer, verifier_model, ollama_url):
                 verified = False
                 feedback.append("The answer omits at least one requested part. Address each part separately.")
         except RuntimeError:
-            excerpt = _aim_excerpt(question, chunks, model) or _section_excerpts(question, sources, model)
+            excerpt = (
+                _comparison_excerpts(question, sources, model)
+                or _aim_excerpt(question, chunks, model)
+                or _section_excerpts(question, sources, model)
+            )
             if excerpt:
                 excerpt["generation_status"] = "verification_unavailable"
                 return excerpt
@@ -1089,18 +1223,20 @@ def generate_answer(
                 filtered_first
                 and len(kept_sents) >= max(2, (len(orig_sents) + 1) // 2)
                 and _validate_citations(filtered_first, ids)
+                and not _missing_comparison_documents(question, filtered_first, sources, ids)
                 and _verify_question_coverage(question, filtered_first, verifier_model, ollama_url)
             ):
                 answer, verified = filtered_first, True
 
         if not verified:
             # Give the model one chance to correct unsupported claims while
-            # retaining the parts of the question it was asked to answer.
+            # retaining every compared document and requested question part.
             repair = (
                 "Rewrite the answer to the question using only the excerpts. "
-                "Correct or remove unsupported claims. Answer each part when "
-                "the evidence permits. Put [1], [2], etc. after each factual "
-                "sentence using the matching excerpt number. Return only the answer.\n\n"
+                "Correct or remove unsupported claims. Answer each part and "
+                "cover EVERY compared document separately when comparing files. "
+                "Put [1], [2], etc. after each factual sentence using the matching "
+                "excerpt number. Return only the answer.\n\n"
                 + prompt + "\nDraft:\n" + answer + "\nVerification feedback:\n"
                 + "\n".join(feedback)
             )
@@ -1125,47 +1261,103 @@ def generate_answer(
                 if _validate_citations(revised, ids) and _verify_citation_support(
                     revised, sources, model=verifier_model, ollama_url=ollama_url, feedback=revised_feedback
                 ):
-                    # After one coverage repair attempt, retain a 100% claim-verified
-                    # Ollama answer even if a small verifier flags coverage again.
-                    _verify_question_coverage(question, revised, verifier_model, ollama_url)
-                    answer, verified = revised, True
+                    if not _missing_comparison_documents(question, revised, sources, ids):
+                        # After one coverage repair attempt, retain a 100% claim-verified
+                        # answer that covers all compared documents.
+                        _verify_question_coverage(question, revised, verifier_model, ollama_url)
+                        answer, verified = revised, True
             except RuntimeError:
                 pass
-            if not verified and claims_verified:
-                # Retain the first draft when every factual claim passed verification.
+            if not verified and claims_verified and not _missing_comparison_documents(question, answer, sources, ids):
+                # Retain the first draft when every factual claim passed verification
+                # and every compared document is represented.
                 verified = True
             if not verified:
+                files_by_id = {
+                    src["citation_id"]: (src.get("file_name") or "").strip()
+                    for src in sources
+                }
                 candidates = []
+                filtered_revised = ""
                 if revised and revised_feedback:
-                    candidates.append(_remove_rejected_sentences(revised, revised_feedback))
+                    filtered_revised = _remove_rejected_sentences(revised, revised_feedback)
+                    if filtered_revised:
+                        candidates.append(filtered_revised)
                 if filtered_first:
                     candidates.append(filtered_first)
+                # For comparisons, merge verified sentences from both passes if needed
+                # so verified facts for every selected document are retained.
+                if filtered_revised and filtered_first and _missing_comparison_documents(
+                    question, filtered_revised, sources, ids
+                ):
+                    merged_lines = []
+                    seen_lines = set()
+                    for cand in (filtered_revised, filtered_first):
+                        for line in cand.splitlines():
+                            norm_line = " ".join(line.casefold().split())
+                            if norm_line and norm_line not in seen_lines:
+                                seen_lines.add(norm_line)
+                                merged_lines.append(line)
+                    merged_cand = "\n".join(merged_lines).strip()
+                    if merged_cand:
+                        candidates.append(merged_cand)
                 valid_filtered = [
                     cand for cand in candidates
                     if cand and _validate_citations(cand, ids)
                     and any(_application_citation_groups(s, ids) for s in _split_answer_sentences(cand))
                 ]
                 if valid_filtered:
-                    # Sentences kept by _remove_rejected_sentences already passed
-                    # _verify_citation_support in this run; prefer broader source
-                    # coverage first, then more verified sentences.
-                    answer = max(
+                    # Rank by distinct documents covered first, then citation IDs, then richness.
+                    best = max(
                         valid_filtered,
                         key=lambda c: (
+                            len({
+                                files_by_id.get(i, "")
+                                for g in _application_citation_groups(c, ids)
+                                for i in g
+                                if files_by_id.get(i, "")
+                            }),
                             len({i for g in _application_citation_groups(c, ids) for i in g}),
                             len(_split_answer_sentences(c)),
                         ),
                     )
-                    verified = True
-        # Clean up any stray colon lead-in line left at the end after filtering.
+                    if not _missing_comparison_documents(question, best, sources, ids):
+                        answer = best
+                        verified = True
+        # Clean up chatty repair preambles and any orphan heading/colon lead-in lines
+        # whose body was removed during verification filtering.
         if verified:
-            cleaned_lines = [line for line in answer.splitlines()]
-            while cleaned_lines and _is_heading_only(cleaned_lines[-1]):
+            raw_lines = [line for line in answer.splitlines()]
+            while raw_lines and (
+                not raw_lines[0].strip()
+                or re.match(
+                    r"^\s*(?:here(?:'s| is)\s+(?:the\s+)?(?:revised|corrected|updated|final)\s+answer\b.*:|(?:revised|corrected|updated|final)\s+answer\s*:)",
+                    raw_lines[0],
+                    re.I,
+                )
+            ):
+                raw_lines.pop(0)
+            cleaned_lines = []
+            for idx, line in enumerate(raw_lines):
+                if _is_heading_only(line):
+                    # Look ahead past blank lines; drop if EOF or followed immediately by another heading.
+                    next_nonempty = next(
+                        (later for later in raw_lines[idx + 1:] if later.strip()),
+                        None,
+                    )
+                    if next_nonempty is None or _is_heading_only(next_nonempty):
+                        continue
+                cleaned_lines.append(line)
+            while cleaned_lines and not cleaned_lines[-1].strip():
                 cleaned_lines.pop()
-            answer = "\n".join(cleaned_lines).strip()
+            answer = re.sub(r"\n{3,}", "\n\n", "\n".join(cleaned_lines)).strip()
 
     if not verified:
-        excerpt = _aim_excerpt(question, chunks, model) or _section_excerpts(question, sources, model)
+        excerpt = (
+            _comparison_excerpts(question, sources, model)
+            or _aim_excerpt(question, chunks, model)
+            or _section_excerpts(question, sources, model)
+        )
         if excerpt:
             excerpt["generation_status"] = "verification_failed"
             return excerpt

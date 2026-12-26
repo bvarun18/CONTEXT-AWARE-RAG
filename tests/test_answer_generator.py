@@ -679,3 +679,160 @@ def test_build_prompt_contains_no_hardcoded_domain_facts(sample_chunk):
     )
     assert "BM25" not in prompt
     assert "dense embeddings" not in prompt
+
+
+def test_comparison_enforces_all_documents_covered():
+    chunks = [
+        {
+            "file_name": "paper5.pdf",
+            "section_heading": "Abstract",
+            "page_numbers": [1],
+            "text": "Ragas evaluates RAG pipelines using reference-free metrics.",
+        },
+        {
+            "file_name": "paper6.pdf",
+            "section_heading": "Abstract",
+            "page_numbers": [1],
+            "text": "SELF-RAG trains a language model to retrieve and critique using reflection tokens.",
+        },
+    ]
+    calls = []
+
+    def fake_ollama(prompt, **kwargs):
+        calls.append(prompt)
+        if "Check whether the cited text supports" in prompt:
+            return "VERDICT: SUPPORTED"
+        if "Missing comparison document(s): paper6.pdf" in prompt:
+            return (
+                "- paper5.pdf introduces Ragas for reference-free evaluation of RAG pipelines [1].\n"
+                "- paper6.pdf introduces SELF-RAG to retrieve and critique using reflection tokens [2]."
+            )
+        # First draft omits paper6.pdf completely.
+        return "- paper5.pdf introduces Ragas for reference-free evaluation of RAG pipelines [1]."
+
+    with patch("src.generation.answer_generator._call_ollama", side_effect=fake_ollama):
+        result = generate_answer(
+            "what's difference between these selected projects",
+            top_k=2,
+            retrieved_chunks=chunks,
+        )
+
+    assert result["verification_status"] == "verified"
+    assert [s["citation_id"] for s in result["sources"]] == [1, 2]
+    assert "paper5.pdf" in result["answer"]
+    assert "paper6.pdf" in result["answer"]
+
+
+def test_comparison_falls_back_to_per_document_excerpts_if_repair_omits_file():
+    chunks = [
+        {
+            "file_name": "paper5.pdf",
+            "section_heading": "Abstract",
+            "page_numbers": [1],
+            "text": "We introduce Ragas, a framework for reference-free evaluation of RAG pipelines.",
+        },
+        {
+            "file_name": "paper6.pdf",
+            "section_heading": "Abstract",
+            "page_numbers": [1],
+            "text": "We introduce SELF-RAG, a framework that enhances factuality using reflection tokens.",
+        },
+    ]
+
+    def fake_ollama(prompt, **kwargs):
+        if "Check whether the cited text supports" in prompt:
+            return "VERDICT: SUPPORTED"
+        # Both initial draft and repair omit paper6.pdf.
+        return "- Ragas evaluates RAG pipelines [1]."
+
+    with patch("src.generation.answer_generator._call_ollama", side_effect=fake_ollama):
+        result = generate_answer(
+            "what's difference between these selected projects",
+            top_k=2,
+            retrieved_chunks=chunks,
+        )
+
+    assert result["verification_status"] == "source_excerpt"
+    assert [s["file_name"] for s in result["sources"]] == ["paper5.pdf", "paper6.pdf"]
+    assert "paper5.pdf:" in result["answer"]
+    assert "paper6.pdf:" in result["answer"]
+
+
+def test_comparison_prompt_requests_structured_per_file_breakdown():
+    from src.generation.answer_generator import _build_prompt
+
+    prompt = _build_prompt(
+        "compare these selected papers",
+        [
+            {"file_name": "paper5.pdf", "section_heading": "Abstract", "text": "Ragas evaluates RAG."},
+            {"file_name": "paper6.pdf", "section_heading": "Abstract", "text": "SELF-RAG uses reflection tokens."},
+        ],
+    )
+    assert "paper5.pdf ([1])" in prompt
+    assert "paper6.pdf ([2])" in prompt
+    assert "model/architecture" in prompt
+    assert "methodology/approach" in prompt
+    assert "tools/datasets/metrics" in prompt
+
+
+def test_verifier_rejects_contradictory_supported_verdict():
+    from src.generation.answer_generator import _verify_citation_support
+
+    sources = [
+        {
+            "citation_id": 1,
+            "file_name": "paper1.pdf",
+            "text": "Large pre-trained language models store factual knowledge in their parameters.",
+        }
+    ]
+    answer = "The metrics used include top-20 accuracy and Bleu points [1]."
+    feedback = []
+    with patch(
+        "src.generation.answer_generator._call_ollama",
+        return_value=(
+            "The answer sentence provides a specific metric, whereas the cited text "
+            "discusses general capabilities.\n\nVERDICT: SUPPORTED"
+        ),
+    ):
+        assert _verify_citation_support(answer, sources, feedback=feedback) is False
+    assert feedback and "UNSUPPORTED" in feedback[0]
+
+
+def test_cleanup_removes_repair_preamble_and_orphan_headings():
+    chunks = [
+        {
+            "file_name": "paper1.pdf",
+            "section_heading": "Abstract",
+            "page_numbers": [1],
+            "text": "RAG combines parametric and non-parametric memory.",
+        },
+        {
+            "file_name": "paper2.pdf",
+            "section_heading": "Abstract",
+            "page_numbers": [1],
+            "text": "DPR uses a dual-encoder framework.",
+        },
+    ]
+
+    def fake_ollama(prompt, **kwargs):
+        if "Check whether the cited text supports" in prompt:
+            return "VERDICT: SUPPORTED"
+        return (
+            "Here is the revised answer with exact citation numbers:\n\n"
+            "The tools used are as follows:\n\n"
+            "Key differences:\n\n"
+            "- paper1.pdf combines parametric and non-parametric memory [1].\n"
+            "- paper2.pdf uses a dual-encoder framework [2]."
+        )
+
+    with patch("src.generation.answer_generator._call_ollama", side_effect=fake_ollama):
+        result = generate_answer(
+            "compare paper1 and paper2",
+            top_k=2,
+            retrieved_chunks=chunks,
+        )
+
+    assert result["verification_status"] == "verified"
+    assert "Here is the revised answer" not in result["answer"]
+    assert "The tools used are as follows:" not in result["answer"]
+    assert "Key differences:" in result["answer"]
