@@ -165,17 +165,52 @@ _GENERIC_COMPARISON_WORDS = {
     "compare", "comparison", "difference", "differences", "between",
     "distinguish", "versus", "vs", "what", "whats", "s", "are", "is",
     "the", "these", "those", "this", "them", "selected", "given", "uploaded",
-    "chosen", "both", "all", "two", "three", "four", "tell", "show",
-    "explain", "give", "me", "list",
+    "chosen", "both", "all", "two", "three", "four", "five", "six", "seven",
+    "tell", "show", "explain", "give", "me", "list", "research",
     "project", "projects", "paper", "papers", "document", "documents",
     "doc", "docs", "file", "files", "model", "models", "system", "systems",
-    "approach", "approaches", "and", "or", "of", "in", "their", "main", "key",
+    "approach", "approaches", "and", "or", "of", "in", "on", "for", "their",
+    "main", "key", "used", "use", "across",
 }
 
 
 def _is_generic_comparison(query: str) -> bool:
     tokens = set(re.findall(r"[a-z0-9]+", query.casefold()))
     return not (tokens - _GENERIC_COMPARISON_WORDS)
+
+
+def _comparison_focus_query(query: str) -> tuple[str, bool]:
+    """Return ``(retrieval_query, is_generic)`` without comparison boilerplate."""
+    if _is_generic_comparison(query):
+        return "abstract introduction overview purpose goal framework", True
+    lower = query.casefold()
+    # Keep intent keywords clean (no "compare"/"uploaded papers") so
+    # select_passages applies methods/results/existing/future preferences properly.
+    if re.search(r"\b(methodolog\w*|methods?|approach\w*|architectur\w*|techniqu\w*|framework|pipeline|implementation|training|workflow)\b", lower):
+        if re.search(r"\b(tool|dataset|benchmark|metric|evaluat)\w*\b", lower):
+            return (
+                "methodology method model architecture framework system modules "
+                "tools datasets benchmarks metrics evaluation strategies training",
+                False,
+            )
+        return (
+            "methodology method proposed approach model architecture system modules "
+            "evaluation strategies experimental setup training framework",
+            False,
+        )
+    if re.search(r"\b(tools?|datasets?|benchmarks?|corpora|metrics?)\b", lower):
+        return "datasets benchmarks tools metrics evaluation strategies experimental setup", False
+    if re.search(r"\b(results?|findings?|outcomes?|performance|accuracy|scores?)\b", lower):
+        return "results evaluation findings experiments analysis accuracy performance", False
+    if re.search(r"\b(limitations?|gaps?|problems?|challenges?|weaknesses?)\b", lower):
+        return "limitations challenges research gap problems background", False
+    if re.search(r"\b(future|next steps?|enhancements?|scope)\b", lower):
+        return "future scope future work enhancements improvements conclusion", False
+    cleaned = " ".join(
+        tok for tok in re.findall(r"[a-z0-9]+", lower)
+        if tok not in _GENERIC_COMPARISON_WORDS
+    )
+    return (cleaned or "abstract introduction overview purpose goal framework"), not bool(cleaned)
 
 
 @app.post("/ask")
@@ -241,6 +276,8 @@ def ask(request: AskRequest):
         )
         effective_top_k = (
             max(request.top_k, min(len(documents) * 2, 8))
+            if per_doc_comparison and len(documents) == 2
+            else max(request.top_k, min(len(documents), 10))
             if per_doc_comparison
             else request.top_k
         )
@@ -249,18 +286,23 @@ def ask(request: AskRequest):
         if per_doc_comparison:
             base_query = facets[0]
             per_doc_k = max(12, effective_top_k * 2)
-            # Reserve balanced overview AND model/methodology/tools evidence per document
-            # for broad comparisons, or targeted evidence for specific comparisons.
-            if _is_generic_comparison(base_query):
-                sub_queries = [
-                    "abstract introduction overview purpose goal framework",
-                    "methodology method model architecture tools datasets metrics evaluation",
-                ]
+            focus_query, is_generic = _comparison_focus_query(base_query)
+            # For 2 documents, reserve both overview AND focus/methodology evidence.
+            # For 3+ documents, run 1 crisp query per document so retrieval stays fast
+            # and every selected paper gets an equal slot focused on what was asked.
+            if len(documents) == 2:
+                if is_generic:
+                    sub_queries = [
+                        "abstract introduction overview purpose goal framework",
+                        "methodology method model architecture tools datasets metrics evaluation",
+                    ]
+                else:
+                    sub_queries = [
+                        focus_query,
+                        "abstract introduction overview purpose goal framework",
+                    ]
             else:
-                sub_queries = [
-                    base_query,
-                    "abstract introduction overview purpose goal framework",
-                ]
+                sub_queries = [focus_query]
             for doc in documents:
                 sub_pools = []
                 for sq in sub_queries:
@@ -276,7 +318,8 @@ def ask(request: AskRequest):
                     )
                     total_candidates += len(sp)
                     sub_pools.append(sp)
-                # Filter out non-content sections before interleaving overview + methods.
+                # Filter out non-content/related-work sections using the clean focus query
+                # (without "compare") so methods/results/future headings rank accurately.
                 filtered_sub_pools = [
                     select_passages([sq], [sp], per_doc_k)
                     for sq, sp in zip(sub_queries, sub_pools)

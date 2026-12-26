@@ -146,3 +146,50 @@ def test_typo_queries_detect_methodology_intent():
     assert q2["intent"] == "methodology"
     assert "methodologies" in q1["key_concepts"]
     assert "retrieval" in q2["key_concepts"]
+
+
+def test_all_docs_methodology_comparison_retrieves_one_focused_chunk_per_doc(monkeypatch):
+    import src.api as api
+
+    docs = [{"upload_id": ch * 32} for ch in "abcdefg"]
+    monkeypatch.setattr(api, "list_documents", lambda: docs)
+    calls = []
+    captured_gen = {}
+
+    def fake_retrieve(**kwargs):
+        doc_id = kwargs["documents"][0]["upload_id"]
+        calls.append((doc_id, kwargs["query"]))
+        return [
+            {
+                "chunk_id": f"{doc_id}-rw",
+                "upload_id": doc_id,
+                "section_heading": "7 Related Work",
+                "text": "Prior work architecture methodology.",
+            },
+            {
+                "chunk_id": f"{doc_id}-meth",
+                "upload_id": doc_id,
+                "section_heading": "2 Methods",
+                "text": f"Proposed methodology for {doc_id}.",
+            },
+        ]
+
+    monkeypatch.setattr(api, "retrieve_from_collection", fake_retrieve)
+    monkeypatch.setattr(
+        api,
+        "generate_answer",
+        lambda question, **kwargs: (captured_gen.update(kwargs) or {"answer": "ok"}),
+    )
+    api.ask(api.AskRequest(
+        question="Compare the methodologies of all uploaded research papers.",
+        top_k=5,
+    ))
+
+    # 1 focused query per document (7 total), NOT 14 calls, and 1 chunk per document.
+    assert len(calls) == 7
+    assert all("methodology" in q.lower() and "compare" not in q.lower() for _, q in calls)
+    assert captured_gen["top_k"] == 7
+    chunks = captured_gen["retrieved_chunks"]
+    assert len(chunks) == 7
+    assert [c["section_heading"] for c in chunks] == ["2 Methods"] * 7
+    assert [c["upload_id"] for c in chunks] == [d["upload_id"] for d in docs]

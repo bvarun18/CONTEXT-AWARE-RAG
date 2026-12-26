@@ -232,6 +232,11 @@ def _is_heading_only(text: str) -> bool:
 
     return bool(
         re.fullmatch(r"[A-Z][^.!?]{0,159}:\s*", text)
+        or re.fullmatch(
+            r"[\w .\-()]{1,120}\.(?:pdf|docx?|html?|txt|md|pptx?):\s*",
+            text,
+            re.I,
+        )
     )
 def _split_answer_sentences(answer: str) -> list[str]:
     """Split answer sentences without separating trailing citations or abbreviations."""
@@ -641,9 +646,46 @@ def _missing_comparison_documents(
     return sorted(distinct_files - cited_files)
 
 
+def _clean_excerpt_sentences(text: str, max_source_id: int) -> list[str]:
+    """Extract clean, complete, non-figure sentences from a document excerpt."""
+    import unicodedata
+
+    raw = unicodedata.normalize("NFKC", str(text or ""))
+    raw = re.sub(r"([A-Za-z])-\s+([a-z])", r"\1\2", raw)
+    cleaned = _sanitize_excerpt_citations(" ".join(raw.split()), max_source_id)
+    raw_sentences = [
+        part.strip()
+        for part in re.split(r"(?<=[.!?])\s+|(?<=[.!?])(?=[A-Z])", cleaned)
+        if 6 <= len(part.split()) <= 90
+    ]
+    complete = []
+    for sent in raw_sentences:
+        # Skip truncated chunk-boundary fragments starting with lowercase/punctuation.
+        if not re.match(r"^[A-Z\"“(]", sent):
+            continue
+        # Skip figure/chart axis dumps (e.g. "1st 5th 10th ... Accuracy 20 Total...").
+        if re.search(r"\bFigure\s+\d+\s*:", sent) or re.search(r"\b\d+(?:st|nd|rd|th)\s+\d+(?:st|nd|rd|th)\b", sent):
+            continue
+        tokens = sent.split()
+        numeric_tokens = sum(1 for tok in tokens if re.search(r"\d", tok))
+        if tokens and numeric_tokens / len(tokens) > 0.3:
+            continue
+        complete.append(sent)
+    focused = [
+        part for part in complete
+        if re.search(
+            r"\b(we introduce|we propose|we present|we explore|we evaluate|our model|our method|"
+            r"the proposed|this project|framework|model|methodolog|method|retriev|evaluat|"
+            r"metric|dataset|architecture|dual-encoder|seq2seq|chunking|pipeline|system)\b",
+            part,
+            re.I,
+        )
+    ]
+    return focused or complete or raw_sentences[:2]
+
+
 def _comparison_excerpts(question: str, sources: list[dict], model: str) -> dict | None:
     """Build exact per-document comparison excerpts when synthesis misses a file."""
-    import unicodedata
     from src.retrieval.evidence_selection import evidence_intent
 
     if evidence_intent(question) != "comparison":
@@ -663,28 +705,12 @@ def _comparison_excerpts(question: str, sources: list[dict], model: str) -> dict
         bullets = []
         for source in file_sources[:2]:
             citation = source["citation_id"]
-            raw = unicodedata.normalize("NFKC", str(source.get("text") or ""))
-            raw = re.sub(r"([A-Za-z])-\s+([a-z])", r"\1\2", raw)
-            text = _sanitize_excerpt_citations(" ".join(raw.split()), max_source_id)
-            sentences = [
-                part.strip()
-                for part in re.split(r"(?<=[.!?])\s+|(?<=[.!?])(?=[A-Z])", text)
-                if 5 <= len(part.split()) <= 100
-            ]
-            focused = [
-                part for part in sentences
-                if re.search(
-                    r"\b(we introduce|we propose|we present|framework|model|method|retriev|evaluat|metric|dataset|architecture|tool|system|approach|pipeline)\b",
-                    part,
-                    re.I,
-                )
-            ]
-            chosen = (focused or sentences)[:2]
+            chosen = _clean_excerpt_sentences(source.get("text") or "", max_source_id)[:2]
             if chosen:
                 bullets.extend(f"- {sent} [{citation}]" for sent in chosen)
                 used.append(source)
         if bullets:
-            sections_out.append(f"{fname}:\n" + "\n".join(bullets))
+            sections_out.append(f"**{fname}:**\n" + "\n".join(bullets))
     if not sections_out:
         return None
     return {
@@ -697,6 +723,174 @@ def _comparison_excerpts(question: str, sources: list[dict], model: str) -> dict
         "answer_method": "source_excerpt",
         "verification_status": "source_excerpt",
         "unanswered_parts": [],
+    }
+
+
+def _generate_multi_doc_comparison(
+    question: str,
+    sources: list[dict],
+    model: str,
+    verifier_model: str,
+    ollama_url: str,
+) -> dict:
+    """Generate and verify a concise grounded summary per document for 3+ doc comparisons."""
+    by_file: dict[str, list[dict]] = {}
+    for source in sources:
+        fname = (source.get("file_name") or "").strip() or "Unknown source"
+        by_file.setdefault(fname, []).append(source)
+
+    max_source_id = len(sources)
+    sections_out: list[str] = []
+    used_sources_by_id: dict[int, dict] = {}
+    fallback_files: list[str] = []
+
+    for fname, file_sources in by_file.items():
+        doc_ids = {src["citation_id"] for src in file_sources}
+        excerpts_text = "\n\n".join(
+            f"[{src['citation_id']}] {fname} (pages {src['page_numbers']}; "
+            f"sections {', '.join(src['sections'])})\n"
+            f"{_sanitize_excerpt_citations(src['text'], max_source_id)}"
+            for src in file_sources
+        )
+        example_id = file_sources[0]["citation_id"]
+        doc_prompt = (
+            f"You are summarizing ONLY {fname} to answer this comparison question:\n"
+            f"{question}\n\n"
+            "Rules:\n"
+            "1. Write 1-2 concise bullet points stating what this document specifically proposes, uses, or evaluates, based ONLY on the excerpt(s) below.\n"
+            f"2. End EVERY bullet point with the matching citation number in square brackets (e.g., [{example_id}]).\n"
+            "3. Do NOT invent facts, do NOT expand acronyms unless written in the excerpt, and do NOT write headings or extra notes.\n"
+            "4. If the excerpt lacks details for the exact question, summarize the document's main approach/method stated in the excerpt.\n\n"
+            f"Excerpts for {fname}:\n{excerpts_text}\n\nBullets:"
+        )
+        doc_bullets = ""
+        doc_verified = False
+        try:
+            draft = _clean_generated_answer(
+                _call_ollama(
+                    prompt=doc_prompt,
+                    model=model,
+                    base_url=ollama_url,
+                    num_predict=180,
+                ),
+                question,
+            )
+            if draft and _is_explicit_abstention(draft):
+                draft = ""
+            if draft:
+                draft = _remove_duplicate_sentences(draft)
+                # Keep only cited factual bullet lines belonging to this document.
+                lines = [
+                    line.strip() for line in draft.splitlines()
+                    if line.strip() and not _is_heading_only(line) and _application_citation_groups(line, doc_ids)
+                ]
+                if lines:
+                    candidate = "\n".join(
+                        line if re.match(r"^(?:[-*+•]|\d+\.)\s+", line) else f"- {line}"
+                        for line in lines
+                    )
+                    feedback: list[str] = []
+                    if _verify_citation_support(
+                        candidate, file_sources, model=verifier_model, ollama_url=ollama_url, feedback=feedback
+                    ):
+                        doc_bullets = candidate
+                        doc_verified = True
+                    else:
+                        filtered = _remove_rejected_sentences(candidate, feedback)
+                        if filtered and _validate_citations(filtered, doc_ids):
+                            doc_bullets = filtered
+                            doc_verified = True
+                        else:
+                            repair_prompt = (
+                                "Rewrite 1-2 short, strictly faithful bullets using ONLY the exact facts in the excerpt(s) below. "
+                                f"End every bullet with [{example_id}]. Return only the bullets.\n\n"
+                                f"Excerpts for {fname}:\n{excerpts_text}\n\n"
+                                f"Feedback:\n" + "\n".join(feedback)
+                            )
+                            revised = _clean_generated_answer(
+                                _call_ollama(
+                                    prompt=repair_prompt,
+                                    model=model,
+                                    base_url=ollama_url,
+                                    num_predict=180,
+                                ),
+                                question,
+                            )
+                            rev_lines = [
+                                line.strip() for line in revised.splitlines()
+                                if line.strip() and not _is_heading_only(line) and _application_citation_groups(line, doc_ids)
+                            ]
+                            if rev_lines:
+                                rev_cand = "\n".join(
+                                    line if re.match(r"^(?:[-*+•]|\d+\.)\s+", line) else f"- {line}"
+                                    for line in rev_lines
+                                )
+                                rev_fb: list[str] = []
+                                if _verify_citation_support(
+                                    rev_cand, file_sources, model=verifier_model, ollama_url=ollama_url, feedback=rev_fb
+                                ):
+                                    doc_bullets = rev_cand
+                                    doc_verified = True
+                                else:
+                                    rev_filtered = _remove_rejected_sentences(rev_cand, rev_fb)
+                                    if rev_filtered and _validate_citations(rev_filtered, doc_ids):
+                                        doc_bullets = rev_filtered
+                                        doc_verified = True
+        except RuntimeError:
+            doc_bullets = ""
+
+        if not doc_verified or not doc_bullets:
+            fallback_files.append(fname)
+            fallback_lines = []
+            for src in file_sources[:1]:
+                chosen = _clean_excerpt_sentences(src.get("text") or "", max_source_id)[:2]
+                fallback_lines.extend(f"- {sent} [{src['citation_id']}]" for sent in chosen)
+            doc_bullets = "\n".join(fallback_lines)
+
+        if doc_bullets:
+            cited_here = {
+                cid
+                for grp in _application_citation_groups(doc_bullets, doc_ids)
+                for cid in grp
+            }
+            for src in file_sources:
+                if src["citation_id"] in cited_here:
+                    used_sources_by_id[src["citation_id"]] = src
+            sections_out.append(f"**{fname}:**\n{doc_bullets}")
+
+    if not sections_out:
+        return {
+            "question": question,
+            "answer": INSUFFICIENT_EVIDENCE,
+            "sources": [],
+            "retrieved_sources": sources,
+            "model": model,
+            "grounded": False,
+            "answer_verified": False,
+            "verification_status": "unverified",
+        }
+
+    used_sources = [used_sources_by_id[i] for i in sorted(used_sources_by_id)]
+    if not fallback_files:
+        return {
+            "question": question,
+            "answer": "\n\n".join(sections_out),
+            "sources": used_sources,
+            "model": model,
+            "grounded": True,
+            "answer_verified": True,
+            "verification_status": "verified",
+        }
+    return {
+        "question": question,
+        "answer": "\n\n".join(sections_out),
+        "sources": used_sources,
+        "model": model,
+        "grounded": True,
+        "answer_verified": True,
+        "answer_method": "source_excerpt",
+        "verification_status": "source_excerpt",
+        "generation_status": "partial_verification",
     }
 
 
@@ -1076,6 +1270,20 @@ def generate_answer(
                 "sources": [], "model": model, "grounded": False,
                 "answer_verified": False, "verification_status": "no_evidence"}
     sources = [_build_source(chunk, i) for i, chunk in enumerate(chunks, 1)]
+    from src.retrieval.evidence_selection import evidence_intent
+    distinct_files = {
+        (src.get("file_name") or "").strip()
+        for src in sources
+        if (src.get("file_name") or "").strip()
+    }
+    if evidence_intent(question) == "comparison" and len(distinct_files) >= 3:
+        return _generate_multi_doc_comparison(
+            question=question,
+            sources=sources,
+            model=model,
+            verifier_model=verifier_model,
+            ollama_url=ollama_url,
+        )
     prompt = _build_prompt(question, chunks, information_requirements)
     try:
         answer = _clean_generated_answer(

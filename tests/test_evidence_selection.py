@@ -208,3 +208,39 @@ def test_evaluation_strategies_preferred_for_methods_and_comparison_balances_per
     p2 = [{"chunk_id": "b1", "upload_id": "doc_b", "section_heading": "Abstract", "text": "SELF-RAG uses reflection tokens."}]
     balanced = select_passages(["difference between these projects"], [p1, p2], 2, balance_documents=True)
     assert [c["upload_id"] for c in balanced] == ["doc_a", "doc_b"]
+
+
+def test_related_work_is_penalized_for_methods_queries():
+    related = {
+        "chunk_id": "rw",
+        "section_heading": "7 Related Work",
+        "text": "Prior work explored dual-encoder frameworks and neural retrieval architectures.",
+    }
+    methods = {
+        "chunk_id": "meth",
+        "section_heading": "2 Methods",
+        "text": "We explore RAG models using an input sequence to retrieve documents.",
+    }
+    selected = select_passages(
+        ["methodology method model architecture framework"],
+        [[related, methods]],
+        1,
+    )
+    assert [c["chunk_id"] for c in selected] == ["meth"]
+
+    results = {
+        "chunk_id": "res",
+        "section_heading": "6.2 Results",
+        "text": "The joint training model improves Natural Questions accuracy.",
+    }
+    overview = {
+        "chunk_id": "ov",
+        "section_heading": "3.1 Overview",
+        "text": "The dual-encoder model encodes questions and passages into dense vectors.",
+    }
+    selected_methods = select_passages(
+        ["methodology method model architecture framework"],
+        [[results, overview]],
+        1,
+    )
+    assert [c["chunk_id"] for c in selected_methods] == ["ov"]

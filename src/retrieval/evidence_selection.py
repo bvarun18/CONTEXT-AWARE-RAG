@@ -59,6 +59,7 @@ SECTION_PREFERENCES = {
         "system modules",
         "architecture",
         "implementation",
+        "experimental setup",
         "framework",
         "overview",
         "training",
@@ -170,6 +171,26 @@ def select_passages(
                 and re.match(r"^(?:appendix|[a-i]\s+)", heading)
                 else 0.0
             )
+            # Down-rank related work / literature survey / background when the user asks
+            # about the document's own methodology, results, or evaluation plan.
+            related_work_penalty = (
+                3.0
+                if intent_type in ("methods", "results", "evaluation_plan")
+                and any(
+                    rw in heading
+                    for rw in ("related work", "literature survey", "literature review", "background", "prior work")
+                )
+                else 0.0
+            )
+            # Lightly down-rank pure results/analysis sections when asking for methodology
+            # so dedicated method/training/architecture/setup sections rank higher.
+            results_in_methods_penalty = (
+                1.5
+                if intent_type == "methods"
+                and any(tag in heading for tag in ("results", "analysis", "ablation"))
+                and not any(tag in heading for tag in ("method", "training", "architecture", "setup", "overview", "framework"))
+                else 0.0
+            )
             purpose_bonus = 3.0 if "abstract" in heading and re.search(
                 r"aim|purpose|goal|describe|overview|about|summari[sz]e", intent
             ) else 0.0
@@ -187,6 +208,8 @@ def select_passages(
                 + heading_score
                 + purpose_bonus
                 - appendix_penalty
+                - related_work_penalty
+                - results_in_methods_penalty
             )
             scored.append((score, rank, chunk))
         scored.sort(key=lambda item: (-item[0], item[1]))

@@ -836,3 +836,73 @@ def test_cleanup_removes_repair_preamble_and_orphan_headings():
     assert "Here is the revised answer" not in result["answer"]
     assert "The tools used are as follows:" not in result["answer"]
     assert "Key differences:" in result["answer"]
+
+
+def test_is_heading_only_accepts_filename_labels():
+    from src.generation.answer_generator import _is_heading_only
+
+    assert _is_heading_only("**research paper1.pdf:**") is True
+    assert _is_heading_only("firstreview2.docx:") is True
+    assert _is_heading_only("The method retrieves passages from Wikipedia [1].") is False
+
+
+def test_clean_excerpt_sentences_skips_fragments_and_figure_dumps():
+    from src.generation.answer_generator import _clean_excerpt_sentences
+
+    raw = (
+        "to rapid development in RAG studies. "
+        "1st 5th 10th 15th 20th Position of Document with the Answer 55 60 65 70 75 Accuracy 20. "
+        "Figure 1: Changing the location of relevant information yields a U-shaped curve. "
+        "We introduce a dual-encoder framework that learns dense passage representations."
+    )
+    cleaned = _clean_excerpt_sentences(raw, 4)
+    assert cleaned == [
+        "We introduce a dual-encoder framework that learns dense passage representations."
+    ]
+
+
+def test_three_plus_doc_comparison_synthesizes_and_verifies_per_document():
+    chunks = [
+        {
+            "file_name": "research paper1.pdf",
+            "section_heading": "2 Methods",
+            "page_numbers": [2],
+            "text": "RAG combines a seq2seq generator with a dense Wikipedia retriever.",
+        },
+        {
+            "file_name": "research paper2.pdf",
+            "section_heading": "3.1 Overview",
+            "page_numbers": [3],
+            "text": "DPR trains a dual-encoder framework for dense passage retrieval.",
+        },
+        {
+            "file_name": "research paper5.pdf",
+            "section_heading": "3 Evaluation Strategies",
+            "page_numbers": [2],
+            "text": "Ragas defines reference-free metrics for faithfulness and relevance.",
+        },
+    ]
+
+    def fake_ollama(prompt, **kwargs):
+        if "Check whether the cited text supports" in prompt:
+            return "The bullet matches the cited text.\n\nVERDICT: SUPPORTED"
+        if "ONLY research paper1.pdf" in prompt:
+            return "- Combines a seq2seq generator with a dense Wikipedia retriever [1]."
+        if "ONLY research paper2.pdf" in prompt:
+            return "- Trains a dual-encoder framework for dense passage retrieval [2]."
+        if "ONLY research paper5.pdf" in prompt:
+            return "- Defines reference-free metrics for faithfulness and relevance [3]."
+        raise AssertionError(f"Unexpected prompt: {prompt[:120]}")
+
+    with patch("src.generation.answer_generator._call_ollama", side_effect=fake_ollama):
+        result = generate_answer(
+            "Compare the methodologies of all uploaded research papers.",
+            top_k=3,
+            retrieved_chunks=chunks,
+        )
+
+    assert result["verification_status"] == "verified"
+    assert [s["citation_id"] for s in result["sources"]] == [1, 2, 3]
+    assert "**research paper1.pdf:**" in result["answer"]
+    assert "**research paper2.pdf:**" in result["answer"]
+    assert "**research paper5.pdf:**" in result["answer"]
