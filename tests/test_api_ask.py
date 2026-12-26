@@ -193,3 +193,41 @@ def test_all_docs_methodology_comparison_retrieves_one_focused_chunk_per_doc(mon
     assert len(chunks) == 7
     assert [c["section_heading"] for c in chunks] == ["2 Methods"] * 7
     assert [c["upload_id"] for c in chunks] == [d["upload_id"] for d in docs]
+
+
+def test_all_projects_aims_query_retrieves_one_overview_chunk_per_doc(monkeypatch):
+    import src.api as api
+    from src.retrieval.query_analyzer import analyze_query
+
+    assert analyze_query("Give the aims of the all projects")["intent"] == "summary"
+
+    docs = [{"upload_id": ch * 32} for ch in "abcdefg"]
+    monkeypatch.setattr(api, "list_documents", lambda: docs)
+    calls = []
+    captured_gen = {}
+
+    def fake_retrieve(**kwargs):
+        doc_id = kwargs["documents"][0]["upload_id"]
+        calls.append((doc_id, kwargs["query"]))
+        return [{
+            "chunk_id": f"{doc_id}-abs",
+            "upload_id": doc_id,
+            "section_heading": "Abstract",
+            "text": f"Aim of project {doc_id}.",
+        }]
+
+    monkeypatch.setattr(api, "retrieve_from_collection", fake_retrieve)
+    monkeypatch.setattr(
+        api,
+        "generate_answer",
+        lambda question, **kwargs: (captured_gen.update(kwargs) or {"answer": "ok"}),
+    )
+    api.ask(api.AskRequest(
+        question="Give the aims of the all projects",
+        top_k=5,
+    ))
+
+    assert len(calls) == 7
+    assert all("abstract" in q.lower() and "aim" not in q.lower() or "purpose" in q.lower() for _, q in calls)
+    assert captured_gen["top_k"] == 7
+    assert len(captured_gen["retrieved_chunks"]) == 7

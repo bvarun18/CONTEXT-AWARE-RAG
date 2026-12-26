@@ -527,12 +527,23 @@ def _verify_citation_support(
             for source_id in group
         }
 
-        # Exact source wording can be checked locally without a model verdict.
+        distinct_cited_files = {
+            source_file_map[source_id]
+            for source_id in cited_ids
+        }
+
+        # Exact source wording can be checked locally ONLY when every citation
+        # belongs to the same file; multi-file citations must be checked so one
+        # file's claim cannot falsely cite unrelated files too.
         claim = re.sub(r"\[\d+(?:\s*,\s*\d+)*\]", "", sentence)
         claim = re.sub(r"^\s*(?:[-*+•]\s+|\d+\.\s+)", "", claim).strip()
         claim = re.sub(r"\s+([.,;:!?])", r"\1", claim)
         normalize = lambda value: " ".join(value.casefold().split())
-        if claim and any(normalize(claim) in normalize(source_map[i]) for i in cited_ids):
+        if (
+            len(distinct_cited_files) == 1
+            and claim
+            and any(normalize(claim) in normalize(source_map[i]) for i in cited_ids)
+        ):
             continue
 
         cited_evidence = "\n\n".join(
@@ -540,11 +551,17 @@ def _verify_citation_support(
             for source_id in sorted(cited_ids)
         )
 
+        multi_file_rule = (
+            "When multiple different files are cited together, mark UNSUPPORTED if a claim describes "
+            "ONLY one file's system or features while citing unrelated files too.\n"
+            if len(distinct_cited_files) > 1
+            else ""
+        )
 
         verification_prompt = f"""Check whether the cited text supports every factual claim in the answer sentence.
 Mark SUPPORTED for faithful paraphrases, summaries, grammatical rewording, or combining details stated in the cited text.
 Mark UNSUPPORTED if the sentence adds facts not present in the cited text, contradicts it, invents an acronym expansion, mixes up terms or definitions, or attributes details from a different document to the cited source.
-Mark UNCERTAIN if the cited text is ambiguous.
+{multi_file_rule}Mark UNCERTAIN if the cited text is ambiguous.
 
 First write one short sentence comparing the answer sentence to the cited text, then on the final line write exactly one of:
 VERDICT: SUPPORTED
@@ -754,7 +771,7 @@ def _generate_multi_doc_comparison(
         )
         example_id = file_sources[0]["citation_id"]
         doc_prompt = (
-            f"You are summarizing ONLY {fname} to answer this comparison question:\n"
+            f"You are summarizing ONLY {fname} to answer this question:\n"
             f"{question}\n\n"
             "Rules:\n"
             "1. Write 1-2 concise bullet points stating what this document specifically proposes, uses, or evaluates, based ONLY on the excerpt(s) below.\n"
@@ -1276,7 +1293,15 @@ def generate_answer(
         for src in sources
         if (src.get("file_name") or "").strip()
     }
-    if evidence_intent(question) == "comparison" and len(distinct_files) >= 3:
+    is_all_docs = bool(
+        re.search(
+            r"\b(?:all|every|each)\b(?:\s+(?:of|the|these|those|uploaded|selected|given|available|research)){0,4}\s+"
+            r"(?:papers?|documents?|docs?|files?|projects?|studies|reports?|articles?)\b",
+            question,
+            re.I,
+        )
+    )
+    if len(distinct_files) >= 3 and (evidence_intent(question) == "comparison" or is_all_docs):
         return _generate_multi_doc_comparison(
             question=question,
             sources=sources,

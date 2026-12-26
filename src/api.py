@@ -179,13 +179,27 @@ def _is_generic_comparison(query: str) -> bool:
     return not (tokens - _GENERIC_COMPARISON_WORDS)
 
 
+def _is_all_documents_query(query: str) -> bool:
+    """Return True when the user asks about all/every/each uploaded document."""
+    return bool(
+        re.search(
+            r"\b(?:all|every|each)\b(?:\s+(?:of|the|these|those|uploaded|selected|given|available|research)){0,4}\s+"
+            r"(?:papers?|documents?|docs?|files?|projects?|studies|reports?|articles?)\b",
+            query,
+            re.I,
+        )
+    )
+
+
 def _comparison_focus_query(query: str) -> tuple[str, bool]:
     """Return ``(retrieval_query, is_generic)`` without comparison boilerplate."""
     if _is_generic_comparison(query):
         return "abstract introduction overview purpose goal framework", True
     lower = query.casefold()
     # Keep intent keywords clean (no "compare"/"uploaded papers") so
-    # select_passages applies methods/results/existing/future preferences properly.
+    # select_passages applies overview/methods/results/existing/future preferences properly.
+    if re.search(r"\b(aims?|objectives?|goals?|purposes?|summary|summarize|overview)\b", lower):
+        return "abstract objectives introduction overview purpose goal", False
     if re.search(r"\b(methodolog\w*|methods?|approach\w*|architectur\w*|techniqu\w*|framework|pipeline|implementation|training|workflow)\b", lower):
         if re.search(r"\b(tool|dataset|benchmark|metric|evaluat)\w*\b", lower):
             return (
@@ -272,7 +286,9 @@ def ask(request: AskRequest):
         pools = []
         total_candidates = 0
         per_doc_comparison = (
-            intent == "comparison" and len(documents) > 1 and len(facets) == 1
+            len(documents) > 1
+            and len(facets) == 1
+            and (intent == "comparison" or _is_all_documents_query(normalized_question))
         )
         effective_top_k = (
             max(request.top_k, min(len(documents) * 2, 8))

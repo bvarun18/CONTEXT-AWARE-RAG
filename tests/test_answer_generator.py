@@ -906,3 +906,73 @@ def test_three_plus_doc_comparison_synthesizes_and_verifies_per_document():
     assert "**research paper1.pdf:**" in result["answer"]
     assert "**research paper2.pdf:**" in result["answer"]
     assert "**research paper5.pdf:**" in result["answer"]
+
+
+def test_all_projects_aims_routes_to_per_document_synthesis():
+    chunks = [
+        {
+            "file_name": "firstreview2.docx",
+            "section_heading": "ABSTRACT",
+            "text": "Aims to build a context-aware RAG system with dynamic chunking.",
+        },
+        {
+            "file_name": "research paper1.pdf",
+            "section_heading": "Abstract",
+            "text": "Introduces RAG models combining parametric and non-parametric memory.",
+        },
+        {
+            "file_name": "research paper5.pdf",
+            "section_heading": "Abstract",
+            "text": "Introduces Ragas for reference-free evaluation of RAG pipelines.",
+        },
+    ]
+    seen_prompts = []
+
+    def fake_ollama(prompt, **kwargs):
+        seen_prompts.append(prompt)
+        if "Check whether the cited text supports" in prompt:
+            return "Faithful.\n\nVERDICT: SUPPORTED"
+        if "ONLY firstreview2.docx" in prompt:
+            return "- Aims to build a context-aware RAG system with dynamic chunking [1]."
+        if "ONLY research paper1.pdf" in prompt:
+            return "- Introduces RAG models combining parametric and non-parametric memory [2]."
+        if "ONLY research paper5.pdf" in prompt:
+            return "- Introduces Ragas for reference-free evaluation of RAG pipelines [3]."
+        raise AssertionError(f"Unexpected prompt: {prompt[:120]}")
+
+    with patch("src.generation.answer_generator._call_ollama", side_effect=fake_ollama):
+        result = generate_answer(
+            "Give the aims of the all projects",
+            top_k=3,
+            retrieved_chunks=chunks,
+        )
+
+    assert result["verification_status"] == "verified"
+    assert [s["citation_id"] for s in result["sources"]] == [1, 2, 3]
+    assert "**firstreview2.docx:**" in result["answer"]
+    assert "**research paper1.pdf:**" in result["answer"]
+    assert "**research paper5.pdf:**" in result["answer"]
+    assert "[1, 2, 3]" not in result["answer"]
+
+
+def test_verifier_warns_against_cross_file_over_citation():
+    from src.generation.answer_generator import _verify_citation_support
+
+    sources = [
+        {"citation_id": 1, "file_name": "a.pdf", "text": "System A uses dynamic chunking."},
+        {"citation_id": 2, "file_name": "b.pdf", "text": "System B evaluates RAG pipelines."},
+    ]
+    captured = []
+
+    def fake_ollama(prompt, **kwargs):
+        captured.append(prompt)
+        return "Dynamic chunking is only in a.pdf.\n\nVERDICT: UNSUPPORTED"
+
+    with patch("src.generation.answer_generator._call_ollama", side_effect=fake_ollama):
+        ok = _verify_citation_support(
+            "System A uses dynamic chunking [1, 2].",
+            sources,
+        )
+
+    assert ok is False
+    assert "multiple different files are cited together" in captured[0]

@@ -183,9 +183,9 @@ def _identify_intent(query: str) -> str:
 
     # Broad questions about a document usually seek its purpose and main ideas.
     if re.search(
-        r"\b(?:aim|goal|objective|objectives|purpose|contribution)\b.*\b(?:paper|document|study|project|research)\b"
-        r"|\b(?:paper|document|study|project|research)\b.*\b(?:about|describe|describes|aim|purpose|objectives?)\b"
-        r"|\b(?:what|which)\s+(?:does|do)\s+(?:the|this|these)\s+(?:paper|document|study|project)\s+(?:describe|discuss|cover)\b",
+        r"\b(?:aims?|goals?|objectives?|purposes?|contributions?)\b.*\b(?:papers?|documents?|stud(?:y|ies)|projects?|research|files?|docs?)\b"
+        r"|\b(?:papers?|documents?|stud(?:y|ies)|projects?|research|files?|docs?)\b.*\b(?:about|describe|describes|aims?|purposes?|objectives?|goals?)\b"
+        r"|\b(?:what|which)\s+(?:does|do)\s+(?:the|this|these|all)\s+(?:papers?|documents?|stud(?:y|ies)|projects?)\s+(?:describe|discuss|cover)\b",
         normalized,
     ):
         return "summary"
