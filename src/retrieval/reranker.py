@@ -1,4 +1,4 @@
-﻿
+
 """BM25-based reranking for dense-retrieval candidates."""
 
 import re
@@ -67,12 +67,14 @@ def rerank_candidates(
         coverage = (
             len(unique_query_tokens.intersection(document_tokens))
             / len(unique_query_tokens)
+            if unique_query_tokens
+            else 0.0
         )
 
         dense_score = float(candidate.get("faiss_score", 0.0))
-        bm25_score = float(
-            candidate.get("bm25_retrieval_score", lexical_score)
-        )
+        # Use candidate-pool BM25 scores uniformly so hybrid and dense-only
+        # candidates are compared on the same scale before normalization.
+        bm25_score = float(lexical_score)
 
         scored.append(
             {

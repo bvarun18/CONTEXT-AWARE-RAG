@@ -31,7 +31,6 @@ def sample_chunk():
         ),
     }
 
-
 def test_generate_answer_preserves_source_metadata(sample_chunk):
     with (
         patch(
@@ -264,7 +263,7 @@ def test_citation_support_rejects_uncertain_verification(monkeypatch):
         lambda **kwargs: "UNCERTAIN",
     )
 
-    answer = "The retriever learns to retrieve the same documents [1]."
+    answer = "The retriever might adapt to retrieve identical documents [1]."
 
     sources = [
         {
@@ -319,3 +318,364 @@ def test_standalone_citation_marker_is_recognized():
     assert _is_citation_only("[1, 2]") is True
     assert _is_citation_only("[1]\n[2]") is True
     assert _is_citation_only("The result is 75.1 [1].") is False
+
+def test_remove_duplicate_sentences_preserves_first_occurrence():
+    from src.generation.answer_generator import _remove_duplicate_sentences
+
+    answer = (
+        "RAG combines retrieval and generation [1].\n\n"
+        "RAG combines retrieval and generation [2].\n\n"
+        "Hybrid retrieval combines dense and lexical search [3]."
+    )
+
+    result = _remove_duplicate_sentences(answer)
+
+    assert result == (
+        "RAG combines retrieval and generation [1].\n\n"
+        "Hybrid retrieval combines dense and lexical search [3]."
+    )
+
+
+def test_remove_duplicate_sentences_preserves_distinct_details():
+    from src.generation.answer_generator import _remove_duplicate_sentences
+
+    answer = (
+        "The system uses dense retrieval [1].\n\n"
+        "The system uses BM25 lexical retrieval [2]."
+    )
+
+    result = _remove_duplicate_sentences(answer)
+
+    assert result == answer
+
+
+def test_remove_duplicate_sentences_preserves_distinct_metrics():
+    from src.generation.answer_generator import _remove_duplicate_sentences
+
+    answer = (
+        "FEVER 3-way accuracy is 75.1 [1].\n\n"
+        "FEVER 2-way accuracy is 91.6 [1]."
+    )
+
+    result = _remove_duplicate_sentences(answer)
+
+    assert result == answer
+
+def test_explicit_abstention_detects_insufficient_evidence():
+    from src.generation.answer_generator import _is_explicit_abstention
+
+    answer = (
+        "I couldn't find enough relevant evidence in the "
+        "available documents to answer this question reliably."
+    )
+
+    assert _is_explicit_abstention(answer) is True
+
+
+def test_partial_evidence_limitation_is_not_full_abstention():
+    from src.generation.answer_generator import _is_explicit_abstention
+
+    answer = (
+        "Dense retrieval uses embeddings for semantic retrieval. "
+        "BM25 provides lexical retrieval. "
+        "Limitations of the proposed system are not explicitly "
+        "stated in the retrieved evidence."
+    )
+
+    assert _is_explicit_abstention(answer) is False
+
+
+def test_grounded_answer_is_not_abstention():
+    from src.generation.answer_generator import _is_explicit_abstention
+
+    answer = (
+        "The system combines dense retrieval and BM25 "
+        "to perform hybrid retrieval."
+    )
+
+    assert _is_explicit_abstention(answer) is False
+def test_ranked_passages_use_configured_model(sample_chunk):
+    with (
+        patch("src.generation.answer_generator._call_ollama", return_value="RAG combines retrieval and generation [1].") as generate,
+        patch("src.generation.answer_generator._verify_citation_support", return_value=True) as verify,
+    ):
+        result = generate_answer("What is RAG?", retrieved_chunks=[sample_chunk],
+                                 model="answer-model", verifier_model="evidence-model")
+    assert generate.call_args.kwargs["model"] == "answer-model"
+    assert verify.call_args.kwargs["model"] == "evidence-model"
+    assert result["answer_verified"]
+
+
+def test_only_cited_passages_are_returned(sample_chunk):
+    other = {**sample_chunk, "chunk_id": "other", "text": "Another passage."}
+    with (
+        patch("src.generation.answer_generator._call_ollama", return_value="RAG combines retrieval and generation [1]."),
+        patch("src.generation.answer_generator._verify_citation_support", return_value=True),
+    ):
+        result = generate_answer("What is RAG?", retrieved_chunks=[sample_chunk, other])
+    assert [source["citation_id"] for source in result["sources"]] == [1]
+
+
+def test_aim_fallback_quotes_only_the_source():
+    from src.generation.answer_generator import _aim_excerpt
+
+    passage = ("We explore a general approach to combining document retrieval with "
+               "language generation for knowledge intensive questions.")
+    chunk = {"file_name": "paper.pdf", "upload_id": "abc", "page_numbers": [1],
+             "section_heading": "Abstract", "text": passage}
+    result = _aim_excerpt("What is the aim of the paper?", [chunk], "test")
+    assert passage in result["answer"]
+    assert result["sources"][0]["page_number"] == 1
+    assert result["answer_method"] == "source_excerpt"
+    assert _aim_excerpt("What is the weather?", [chunk], "test") is None
+
+
+def test_verifier_uses_configured_model(sample_chunk):
+    from src.generation.answer_generator import _build_source, _verify_citation_support
+    with patch("src.generation.answer_generator._call_ollama", return_value="SUPPORTED") as call:
+        assert _verify_citation_support(
+            "RAG combines retrieval and generation [1].",
+            [_build_source(sample_chunk, 1)], model="custom-model",
+        )
+    assert call.call_args.kwargs["model"] == "custom-model"
+
+def test_project_aim_uses_explicit_abstract_when_model_unavailable():
+    chunk = {
+        "file_name": "project.docx", "upload_id": "doc",
+        "section_heading": "ABSTRACT",
+        "text": "A framework combines retrieval and generation.This project focuses on improving retrieval quality through document structure.",
+    }
+    with patch("src.generation.answer_generator._call_ollama", side_effect=RuntimeError("offline")):
+        result = generate_answer("What is the aim of the project?", retrieved_chunks=[chunk])
+    assert result["answer_method"] == "source_excerpt"
+    assert result["generation_status"] == "model_unavailable"
+    assert "focuses on improving retrieval quality" in result["answer"]
+    assert result["sources"][0]["file_name"] == "project.docx"
+
+
+def test_compound_question_falls_back_to_document_sections():
+    chunks = [
+        {"file_name": "project.docx", "section_heading": "RESULT AND ANALYSIS",
+         "text": "No completed measurements are provided. Evaluation is planned."},
+        {"file_name": "project.docx", "section_heading": "METHODOLOGY",
+         "text": "The proposed system uses embeddings and BM25. It reranks retrieved passages."},
+    ]
+    with patch("src.generation.answer_generator._call_ollama", side_effect=RuntimeError("offline")):
+        result = generate_answer("What are the findings and technologies?", retrieved_chunks=chunks)
+    assert result["generation_status"] == "model_unavailable"
+    assert "No completed measurements" in result["answer"]
+    assert "embeddings and BM25" in result["answer"]
+    assert [s["citation_id"] for s in result["sources"]] == [1, 2]
+
+def test_aim_excerpt_ignores_objective_function_and_prefers_abstract():
+    from src.generation.answer_generator import _aim_excerpt
+    chunks = [
+        {"section_heading": "Introduction", "text": "Regular sentences may be poor surrogates in the objective function."},
+        {"section_heading": "Abstract", "text": "In this work, we show that dense retrieval can be trained using question and passage pairs."},
+    ]
+    result = _aim_excerpt("What is the aim of the paper?", chunks, "test")
+    assert "dense retrieval" in result["answer"]
+    assert result["sources"][0]["section_heading"] == "Abstract"
+    assert _aim_excerpt("What is the aim?", chunks[:1], "test") is None
+
+def test_failed_verification_retries_with_feedback():
+    from unittest.mock import patch
+    from src.generation.answer_generator import generate_answer
+    chunks = [{"file_name": "paper.txt", "text": "The system uses BM25 for lexical retrieval."}]
+    with patch("src.generation.answer_generator._call_ollama",
+               side_effect=["The system uses semantic search [1].",
+                            "The system uses BM25 for lexical retrieval [1]."]) as generate, \
+         patch("src.generation.answer_generator._verify_citation_support",
+               side_effect=[False, True]):
+        result = generate_answer("How does the system retrieve?", retrieved_chunks=chunks)
+    assert result["answer_verified"]
+    assert "BM25" in result["answer"]
+    assert generate.call_count == 2
+
+def test_exact_cited_sentence_needs_no_model_verdict():
+    from unittest.mock import patch
+    from src.generation.answer_generator import _verify_citation_support
+    with patch("src.generation.answer_generator._call_ollama", side_effect=AssertionError):
+        assert _verify_citation_support("The system uses BM25 for lexical retrieval. [1]",
+            [{"citation_id": 1, "text": "The system uses BM25 for lexical retrieval."}])
+
+def test_verifier_accepts_verdict_followed_by_explanation():
+    from src.generation.answer_generator import _parse_verifier_verdict
+    allowed = ("SUPPORTED", "UNSUPPORTED", "UNCERTAIN")
+    assert _parse_verifier_verdict("SUPPORTED\n\nThe cited text supports the answer sentence.", allowed) == "SUPPORTED"
+    assert _parse_verifier_verdict("VERDICT: UNSUPPORTED\nReason: missing detail.", allowed) == "UNSUPPORTED"
+    assert _parse_verifier_verdict("Reason: missing detail.\nUNCERTAIN", allowed) == "UNCERTAIN"
+    assert _parse_verifier_verdict("SUPPORTED\nUNSUPPORTED", allowed) is None
+    assert _parse_verifier_verdict("The claim is not supported.", allowed) is None
+
+def test_clean_model_wrappers_without_changing_claims():
+    from src.generation.answer_generator import _clean_generated_answer
+    answer = r"Here are the answers to the question: \*\*Methods:\*\* The system uses BM25 [1]."
+    cleaned = _clean_generated_answer(answer, "What methods are used?")
+    assert "Here are" not in cleaned
+    assert r"\*" not in cleaned
+    assert "The system uses BM25 [1]." in cleaned
+
+
+def test_explicit_abstention_is_not_overridden_by_section_excerpts():
+    chunks = [
+        {
+            "file_name": "paper.docx",
+            "section_heading": "ABSTRACT",
+            "text": "This project focuses on retrieval quality and document chunking.",
+        }
+    ]
+    with patch(
+        "src.generation.answer_generator._call_ollama",
+        return_value=INSUFFICIENT_EVIDENCE,
+    ):
+        result = generate_answer(
+            "What is the aim of the project regarding quantum teleportation?",
+            retrieved_chunks=chunks,
+        )
+    assert result["answer"] == INSUFFICIENT_EVIDENCE
+    assert result["grounded"] is False
+    assert result["answer_verified"] is False
+    assert result["verification_status"] == "abstained"
+    assert result["sources"] == []
+    assert len(result["retrieved_sources"]) == 1
+
+
+def test_build_prompt_includes_information_requirements(sample_chunk):
+    from src.generation.answer_generator import _build_prompt
+
+    prompt = _build_prompt(
+        "Compare dense and lexical retrieval.",
+        [sample_chunk],
+        information_requirements=["working principles", "similarities and differences"],
+    )
+    assert "working principles" in prompt
+    assert "similarities and differences" in prompt
+
+
+def test_split_sentences_preserves_abbreviations():
+    from src.generation.answer_generator import _split_answer_sentences
+
+    answer = "Hybrid search uses multiple signals, e.g. BM25 and FAISS [1]. Reranking follows [2]."
+    parts = _split_answer_sentences(answer)
+    assert len(parts) == 2
+    assert "e.g. BM25" in parts[0]
+
+
+def test_exact_quote_with_citation_before_period_skips_verifier():
+    from src.generation.answer_generator import _verify_citation_support
+
+    with patch("src.generation.answer_generator._call_ollama", side_effect=AssertionError):
+        assert _verify_citation_support(
+            "The system uses BM25 for lexical retrieval [1].",
+            [{"citation_id": 1, "text": "The system uses BM25 for lexical retrieval."}],
+        )
+
+
+def test_build_source_exposes_retrieval_score(sample_chunk):
+    from src.generation.answer_generator import _build_source
+
+    source = _build_source({**sample_chunk, "cross_encoder_score": 4.25}, 1)
+    assert source["score"] == 4.25
+
+
+def test_reranker_handles_stopword_only_query():
+    from src.retrieval.reranker import rerank_candidates
+
+    candidates = [
+        {"chunk_id": "1", "text": "Document chunk one.", "faiss_score": 0.4},
+        {"chunk_id": "2", "text": "Document chunk two.", "faiss_score": 0.8},
+    ]
+    results = rerank_candidates("what is this", candidates)
+    assert len(results) == 2
+    assert all(item["query_term_coverage"] == 0.0 for item in results)
+    assert results[0]["chunk_id"] == "2"
+
+
+def test_reranker_uses_consistent_bm25_scale():
+    from src.retrieval.reranker import rerank_candidates
+
+    candidates = [
+        {
+            "chunk_id": "dense_only",
+            "text": "BM25 retrieval combines lexical relevance scoring.",
+            "faiss_score": 0.8,
+        },
+        {
+            "chunk_id": "bm25_hit",
+            "text": "BM25 retrieval combines lexical relevance scoring.",
+            "faiss_score": 0.79,
+            "bm25_retrieval_score": 99.0,
+        },
+    ]
+    results = rerank_candidates("BM25 lexical scoring", candidates)
+    assert results[0]["chunk_id"] == "dense_only"
+    assert results[0]["bm25_score"] == results[1]["bm25_score"]
+
+
+def test_evidence_selection_keeps_recommendations_but_excludes_approval():
+    from src.retrieval.evidence_selection import select_passages
+
+    approval = {
+        "chunk_id": "approval",
+        "section_heading": "RECOMMENDATION",
+        "text": "I hereby recommend that the project be approved.",
+    }
+    findings = {
+        "chunk_id": "recs",
+        "section_heading": "Conclusion and Recommendations",
+        "text": "Key recommendations include adding evaluation benchmarks.",
+    }
+    selected = select_passages(
+        ["recommendations"],
+        [[approval, findings]],
+        2,
+    )
+    assert [c["chunk_id"] for c in selected] == ["recs"]
+
+
+def test_long_list_leadin_is_recognized_as_label():
+    from src.generation.answer_generator import _is_heading_only
+
+    label = "To solve the problem in traditional models, the proposed system suggests using a combination of technologies, including:"
+    assert _is_heading_only(label) is True
+    assert _is_heading_only("The system uses BM25 for lexical retrieval.") is False
+
+
+def test_partial_verification_keeps_verified_bullets(sample_chunk):
+    draft = (
+        "The system uses several technologies.\n"
+        "- The system uses BM25 for lexical retrieval [1].\n"
+        "- The system uses dense embeddings for semantic retrieval [1].\n"
+        "- It was trained on Mars [1]."
+    )
+    def fake_ollama(prompt, **kwargs):
+        if "Mars" in prompt:
+            return "UNSUPPORTED"
+        if "Check whether the cited text supports" in prompt:
+            return "SUPPORTED"
+        return draft
+
+    with patch("src.generation.answer_generator._call_ollama", side_effect=fake_ollama):
+        result = generate_answer(
+            "What technologies are used?",
+            retrieved_chunks=[{
+                **sample_chunk,
+                "text": "The system uses BM25 for lexical retrieval and dense embeddings for semantic retrieval.",
+            }],
+        )
+    assert result["answer_verified"] is True
+    assert result["grounded"] is True
+    assert "BM25" in result["answer"]
+    assert "Mars" not in result["answer"]
+
+
+def test_build_prompt_contains_no_hardcoded_domain_facts(sample_chunk):
+    from src.generation.answer_generator import _build_prompt
+
+    prompt = _build_prompt(
+        "What methods are used?",
+        [{**sample_chunk, "text": "The system uses Self-RAG reflection tokens."}],
+    )
+    assert "BM25" not in prompt
+    assert "dense embeddings" not in prompt

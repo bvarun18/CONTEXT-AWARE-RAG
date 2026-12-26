@@ -90,9 +90,14 @@ def _assign_record_ids(
 
 @lru_cache(maxsize=4)
 def _get_embedding_model(model_name: str) -> SentenceTransformer:
-    """Load each embedding model once per process."""
+    """Load each embedding model once per process, preferring local cache."""
     print(f"Loading embedding model: {model_name}")
-    return SentenceTransformer(model_name, device="cpu")
+    try:
+        return SentenceTransformer(
+            model_name, device="cpu", local_files_only=True
+        )
+    except Exception:
+        return SentenceTransformer(model_name, device="cpu")
 
 
 @lru_cache(maxsize=4)

@@ -11,6 +11,119 @@ from src.ingestion.structure_analyzer import (
 )
 
 
+
+
+def _looks_like_txt_heading(paragraph: str) -> bool:
+    """Conservatively identify title-like standalone TXT headings."""
+
+    text = " ".join(paragraph.split())
+    words = text.split()
+
+    if not text or len(words) > 10 or len(text) > 100:
+        return False
+
+    if text[-1:] in ".!?;:":
+        return False
+
+    if text.startswith(("-", "*", "•")):
+        return False
+
+    # Reject numbered list fragments.
+    if re.match(r"^(?:\d+[.)]|[ivxlcdm]+[.)])\s",
+                text, re.IGNORECASE):
+        return False
+
+    # Accept title-case words and uppercase acronyms.
+    # Examples: RAG Basics, Indexing Notes, OCR Overview.
+    title_like = all(
+        word.isupper()
+        or word.istitle()
+        for word in words
+    )
+
+    return title_like
+
+
+
+
+def _analyze_txt_structure(text: str) -> list[dict[str, Any]]:
+    """Detect standalone heading lines and group following text by section."""
+
+    lines = text.splitlines()
+    records = []
+    current_heading = None
+    body_lines = []
+    paragraph_index = 0
+
+    def flush_body():
+        nonlocal body_lines, paragraph_index
+
+        body_text = "\n".join(body_lines).strip()
+        if body_text:
+            records.append({
+                "text": body_text,
+                "is_heading": False,
+                "section_heading": current_heading,
+                "metadata": {
+                    "source": "txt_paragraph",
+                    "paragraph_index": paragraph_index,
+                },
+            })
+            paragraph_index += 1
+
+        body_lines = []
+
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+
+        if not stripped:
+            if body_lines and body_lines[-1] != "":
+                body_lines.append("")
+            continue
+
+        # Look ahead to the next non-empty line.
+        next_line = next(
+            (item.strip() for item in lines[index + 1:] if item.strip()),
+            None,
+        )
+
+        is_heading = (
+    _looks_like_txt_heading(stripped)
+        and next_line is not None
+)
+
+        if is_heading:
+            flush_body()
+            current_heading = stripped
+
+            records.append({
+                "text": stripped,
+                "is_heading": True,
+                "section_heading": current_heading,
+                "metadata": {
+                    "source": "txt_inferred_heading",
+                    "paragraph_index": paragraph_index,
+                    "heading_detection": "standalone_heading_line",
+                },
+            })
+            paragraph_index += 1
+        else:
+            body_lines.append(stripped)
+
+    flush_body()
+
+    # Preserve ordinary TXT content when no headings were detected.
+    if not any(record["is_heading"] for record in records):
+        return [{
+            "text": text.strip(),
+            "is_heading": False,
+            "section_heading": None,
+            "metadata": {},
+        }]
+
+    return records
+
+
 def build_document_records(
     file_path: str | Path,
 ) -> list[dict[str, Any]]:
@@ -68,6 +181,7 @@ def build_document_records(
                     },
                 })
 
+            
             # Process the page's text blocks.
             for block in page_blocks:
                 block_text = block["text"].strip()
@@ -83,6 +197,48 @@ def build_document_records(
                 if block["is_heading"]:
                     current_heading = block["text"]
 
+                # Preserve the original PDF block metadata.
+                block_metadata = {
+                    "font_size": block["font_size"],
+                    "is_bold": block["is_bold"],
+                    "bbox": block["bbox"],
+                    "extraction_method": extracted_page.get(
+                        "extraction_method", "text"
+                    ),
+                }
+
+                # Tag all blocks inside instruction/demonstration appendix sections
+                # so prompt examples do not pollute retrieval for real questions.
+                in_instruction_section = (
+                    current_heading is not None
+                    and any(
+                        marker in current_heading.upper()
+                        for marker in (
+                            "INSTRUCTIONS AND DEMONSTRATIONS",
+                            "LIST OF INSTRUCTIONS",
+                        )
+                    )
+                )
+
+                is_instruction_demo = (
+                    in_instruction_section
+                    and re.match(
+                        r"^\s*Instruction\b",
+                        block_text,
+                        re.IGNORECASE,
+                    ) is not None
+                    and re.search(
+                        r"\bNeed retrieval\?",
+                        block_text,
+                        re.IGNORECASE,
+                    ) is not None
+                )
+
+                if in_instruction_section:
+                    block_metadata["is_instruction_example"] = True
+                if is_instruction_demo:
+                    block_metadata["chunk_boundary_before"] = True
+
                 records.append({
                     "document_id": document["document_id"],
                     "file_name": document["file_name"],
@@ -92,15 +248,9 @@ def build_document_records(
                     "section_heading": current_heading,
                     "text": block["text"],
                     "is_heading": block["is_heading"],
-                    "metadata": {
-                        "font_size": block["font_size"],
-                        "is_bold": block["is_bold"],
-                        "bbox": block["bbox"],
-                        "extraction_method": extracted_page.get(
-                            "extraction_method", "text"
-                        ),
-                    },
+                    "metadata": block_metadata,
                 })
+
 
             # Add separately structured PDF table records.
             for table in page.get("tables", []):
@@ -280,17 +430,17 @@ def build_document_records(
     elif extension == ".txt":
         text = document["text"].strip()
 
-        if text:
+        for section in _analyze_txt_structure(text):
             records.append({
                 "document_id": document["document_id"],
                 "file_name": document["file_name"],
                 "file_type": document["file_type"],
                 "source_path": document["source_path"],
                 "page_number": None,
-                "section_heading": None,
-                "text": text,
-                "is_heading": False,
-                "metadata": {},
+                "section_heading": section["section_heading"],
+                "text": section["text"],
+                "is_heading": section["is_heading"],
+                "metadata": section["metadata"],
             })
 
     else:

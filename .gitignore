@@ -46,3 +46,15 @@ data/raw/*.docx
 # Backup copies of source files
 *.bak
 *_backup.py
+*.before_*
+*.accidental_backup
+*.embedding_backup
+
+# Local diagnostics, diffs, empty root lockfile, and runtime settings
+phase1-review.diff
+retrieval_diagnostic.txt
+/package-lock.json
+data/workspace_settings.json
+data/evaluation/contextrag_source_check.json
+data/evaluation/debug_existing.json
+data/evaluation/live_results.json

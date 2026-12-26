@@ -20,8 +20,6 @@ from typing import Any
 
 
 
-
-
 @dataclass
 
 class ChunkingConfig:
@@ -814,7 +812,14 @@ class DynamicChunker:
                 flush_pending()
                 current_heading = text
                 continue
+            # Respect explicit boundaries supplied by document ingestion.
+            record_metadata = record.get("metadata") or {}
 
+            if (
+                isinstance(record_metadata, dict)
+                and record_metadata.get("chunk_boundary_before", False)
+            ):
+                flush_pending()
             is_table_record = (
                 (record.get("metadata") or {}).get("source") == "pdf_table"
             )

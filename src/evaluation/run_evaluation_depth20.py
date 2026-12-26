@@ -27,6 +27,10 @@ STRATEGIES = {
         "index_path": "data/processed/fixed_size_faiss.index",
         "metadata_path": "data/processed/fixed_size_faiss_metadata.json",
     },
+    "semantic_structure": {
+        "index_path": "data/processed/semantic_structure_faiss.index",
+        "metadata_path": "data/processed/semantic_structure_faiss_metadata.json",
+    },
 }
 
 
@@ -68,12 +72,16 @@ def evaluate_strategy(strategy_name, config, dataset):
         start = time.perf_counter()
 
         chunks = retrieve(
-            item["question"],
-            index_path=config["index_path"],
-            metadata_path=config["metadata_path"],
-            candidate_k=RETRIEVAL_DEPTH,
-            final_k=RETRIEVAL_DEPTH,
-        )
+    item["question"],
+    index_path=config["index_path"],
+    metadata_path=config["metadata_path"],
+    candidate_k=RETRIEVAL_DEPTH,
+    final_k=RETRIEVAL_DEPTH,
+    hybrid_search=True,
+    use_cross_encoder=True,
+    expand_context=True,
+    context_neighbors=1,
+)
 
         elapsed_ms = (time.perf_counter() - start) * 1000
         latencies.append(elapsed_ms)

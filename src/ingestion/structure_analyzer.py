@@ -230,7 +230,23 @@ def analyze_pdf_structure(
         # Recognize numbered headings such as:
         # "1 Introduction" and "2.1 Models".
         if re.match(
-            r"^\d+(?:\.\d+)*\s+[A-Z][A-Z0-9 :,&()/\-]*$",
+            r"^\d+(?:\.\d+)*\.?\s+[A-Z][A-Z0-9 :,&()/\-]*$",
+            normalized,
+        ):
+            return len(normalized) <= 100
+
+        # Recognize Roman-numeral IEEE section headings such as:
+        # "I. INTRODUCTION", "II. OVERVIEW OF RAG", "VII. DISCUSSION AND FUTURE PROSPECTS".
+        if re.match(
+            r"^(?:I|II|III|IV|V|VI|VII|VIII|IX|X|XI|XII)\.\s+[A-Z][A-Z0-9 :,&()/\-]*$",
+            normalized,
+        ):
+            return len(normalized) <= 100
+
+        # Recognize lettered subsection headings with a dot such as:
+        # "A. Naive RAG", "B. Indexing Optimization".
+        if re.match(
+            r"^[A-Z]\.\s+[A-Z][A-Z0-9 :,&()/\-]*$",
             normalized,
         ):
             return len(normalized) <= 100
@@ -311,6 +327,13 @@ def analyze_pdf_structure(
                 block_text = "\n".join(block_lines)
                 normalized_text = " ".join(block_text.split())
                 max_font_size = max(block_font_sizes, default=0)
+
+                # Strip trailing single-letter drop-cap line (e.g., "I. INTRODUCTION\nL").
+                if len(block_lines) >= 2 and re.fullmatch(r"[A-Z]", block_lines[-1]):
+                    candidate_heading = "\n".join(block_lines[:-1])
+                    if is_academic_heading(candidate_heading):
+                        block_text = candidate_heading
+                        normalized_text = " ".join(block_text.split())
 
                 academic_heading = is_academic_heading(block_text)
 

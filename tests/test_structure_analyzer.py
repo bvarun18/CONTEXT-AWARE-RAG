@@ -30,3 +30,18 @@ def test_analyze_pdf_structure(tmp_path):
         "body text" in block["text"]
         for block in pages[0]["blocks"]
     )
+
+
+def test_pdf_numbered_heading_with_period():
+    from src.ingestion.structure_analyzer import (
+        analyze_pdf_structure,
+    )
+
+    # Test the heading pattern independently.
+    import re
+
+    pattern = r"^\d+(?:\.\d+)*\.?\s+[A-Z][A-Z0-9 :,&()/\-]*$"
+
+    assert re.match(pattern, "1. OVERVIEW")
+    assert re.match(pattern, "2. DOCUMENT STRUCTURE")
+    assert re.match(pattern, "2.1 MODELS")

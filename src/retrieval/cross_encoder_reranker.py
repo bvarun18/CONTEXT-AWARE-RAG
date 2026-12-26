@@ -8,22 +8,27 @@ from sentence_transformers import CrossEncoder
 
 MODEL_NAME = "cross-encoder/ms-marco-MiniLM-L-6-v2"
 
-_model: CrossEncoder | None = None
+_models: dict[str, CrossEncoder] = {}
 
 
 def load_cross_encoder(
     model_name: str = MODEL_NAME,
 ) -> CrossEncoder:
-    """Load and cache the cross-encoder model."""
-    global _model
+    """Load and cache the cross-encoder model keyed by model name."""
+    if model_name not in _models:
+        try:
+            _models[model_name] = CrossEncoder(
+                model_name,
+                max_length=512,
+                local_files_only=True,
+            )
+        except Exception:
+            _models[model_name] = CrossEncoder(
+                model_name,
+                max_length=512,
+            )
 
-    if _model is None:
-        _model = CrossEncoder(
-            model_name,
-            max_length=512,
-        )
-
-    return _model
+    return _models[model_name]
 
 
 def rerank_with_cross_encoder(

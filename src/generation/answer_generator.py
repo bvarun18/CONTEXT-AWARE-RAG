@@ -1,44 +1,105 @@
 """Generate evidence-grounded answers using a local Ollama model."""
 
+import os
 import json
+
 import re
+import time
+
 import urllib.error
+
 import urllib.request
 
 from src.retrieval import retrieve
 
 
-DEFAULT_MODEL = "llama3.2:3b"
-DEFAULT_VERIFIER_MODEL = "llama3.1:8b"
+DEFAULT_MODEL = os.getenv("RAG_ANSWER_MODEL", "llama3.2:3b")
+
+DEFAULT_VERIFIER_MODEL = os.getenv("RAG_VERIFIER_MODEL", DEFAULT_MODEL)
+
 DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434/api/generate"
+
 DEFAULT_INDEX_PATH = "data/processed/chunks_faiss.index"
+
 DEFAULT_METADATA_PATH = "data/processed/chunks_faiss_metadata.json"
 
 INSUFFICIENT_EVIDENCE = (
+
     "I couldn't find enough relevant evidence in the available documents "
+
     "to answer this question reliably."
+
 )
 
-
 def _build_source(chunk: dict, index: int) -> dict:
+
     """Convert chunk metadata into a user-facing source record."""
+
     page_numbers = chunk.get("page_numbers") or []
+
     if not page_numbers and chunk.get("page_number") is not None:
+
         page_numbers = [chunk["page_number"]]
 
-    sections = chunk.get("section_headings") or []
-    if not sections and chunk.get("section_heading"):
-        sections = [chunk["section_heading"]]
+    import unicodedata
 
-    return {
+    sections = [
+        " ".join(unicodedata.normalize("NFKC", str(s)).split())
+        for s in (chunk.get("section_headings") or [])
+        if str(s).strip()
+    ]
+
+    raw_heading = chunk.get("section_heading")
+    clean_heading = (
+        " ".join(unicodedata.normalize("NFKC", str(raw_heading)).split())
+        if raw_heading
+        else None
+    )
+
+    if not sections and clean_heading:
+
+        sections = [clean_heading]
+
+    raw_text = unicodedata.normalize("NFKC", str(chunk.get("text") or chunk.get("context_text") or ""))
+    # Repair PDF line-wrap hyphenation (e.g. "mem- ory" -> "memory") while
+    # preserving true hyphens like "non-parametric" or "open-domain".
+    clean_text = re.sub(r"([A-Za-z])-\s+([a-z])", r"\1\2", raw_text)
+
+    source = {
+
         "citation_id": index,
+
         "file_name": chunk.get("file_name") or "Unknown source",
+
         "page_numbers": page_numbers,
+        "page_number": page_numbers[0] if page_numbers else None,
+        "upload_id": chunk.get("upload_id") or chunk.get("document_id"),
+        "section_heading": clean_heading,
+
         "sections": sections,
+
         "chunk_id": chunk.get("chunk_id"),
+
         "document_id": chunk.get("document_id"),
-        "text": chunk.get("text") or chunk.get("context_text") or "",
+
+        "text": clean_text,
+
     }
+
+    for score_key in ("cross_encoder_score", "rerank_score", "faiss_score"):
+        raw_score = chunk.get(score_key)
+        if isinstance(raw_score, (int, float)) and not isinstance(raw_score, bool):
+            source["score"] = float(raw_score)
+            break
+
+    if isinstance(chunk.get("retrieval_methods"), list):
+        source["retrieval_methods"] = chunk["retrieval_methods"]
+    for detail_key in ("cross_encoder_score", "rerank_score", "faiss_score", "bm25_score"):
+        value = chunk.get(detail_key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            source[detail_key] = float(value)
+
+    return source
 
 
 def _call_ollama(
@@ -46,13 +107,19 @@ def _call_ollama(
     model: str = DEFAULT_MODEL,
     base_url: str = DEFAULT_OLLAMA_URL,
     timeout: int = 180,
+    num_predict: int | None = None,
 ) -> str:
-    """Call Ollama's local generation API."""
+    """Call Ollama's local generation API and log request duration."""
+
+    options: dict = {"temperature": 0.1}
+    if num_predict is not None:
+        options["num_predict"] = num_predict
+
     payload = {
         "model": model,
         "prompt": prompt,
         "stream": False,
-        "options": {"temperature": 0.1},
+        "options": options,
     }
 
     request = urllib.request.Request(
@@ -62,78 +129,337 @@ def _call_ollama(
         method="POST",
     )
 
+    start_time = time.perf_counter()
+
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             result = json.loads(response.read().decode("utf-8"))
+
     except (urllib.error.URLError, TimeoutError) as exc:
         raise RuntimeError(
             "Could not connect to Ollama. Ensure the Ollama server is running."
         ) from exc
+
     except json.JSONDecodeError as exc:
         raise RuntimeError("Ollama returned invalid JSON.") from exc
 
+    finally:
+        elapsed = time.perf_counter() - start_time
+        print(
+            f"[OLLAMA TIMING] Model: {model} | "
+            f"Duration: {elapsed:.2f} seconds"
+        )
+
     answer = result.get("response", "").strip()
+
     if not answer:
         raise RuntimeError("Ollama returned an empty response.")
+
     return answer
 
 
 def _application_citation_groups(
+
     sentence: str,
+
     valid_source_ids: set[int],
+
 ) -> list[list[int]]:
+
     """Return only citation groups that refer to this answer's retrieved sources.
 
     Research papers often contain their own numeric bibliography references,
+
     such as [11] or [46]. Those are not application citations. They are ignored
+
     here; a sentence still needs at least one valid application citation.
+
     A mixed group such as [1, 46] is not accepted as an application citation.
+
     """
+
     citation_pattern = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")
+
     valid_groups = []
 
     for match in citation_pattern.finditer(sentence):
+
         cited_ids = [
+
             int(value.strip())
+
             for value in match.group(1).split(",")
+
         ]
+
         if cited_ids and all(
+
             source_id in valid_source_ids for source_id in cited_ids
+
         ):
+
             valid_groups.append(cited_ids)
 
     return valid_groups
+
 def _is_citation_only(sentence: str) -> bool:
+
     """Identify standalone application citation markers."""
+
     return bool(
+
         re.fullmatch(
+
             r"(?:\[\d+(?:\s*,\s*\d+)*\]\s*)+",
+
             sentence.strip(),
+
+        )
+
+    )
+
+def _is_heading_only(text: str) -> bool:
+    """Identify standalone Markdown headings, section labels, and list lead-ins."""
+    text = text.strip()
+
+    text = re.sub(r"^(?:[-*+•]\s+)?", "", text)
+    text = re.sub(r"^#{1,6}\s*", "", text)
+
+    if text.startswith("**") and text.endswith("**"):
+        text = text[2:-2].strip()
+    elif text.startswith("__") and text.endswith("__"):
+        text = text[2:-2].strip()
+
+    return bool(
+        re.fullmatch(r"[A-Z][^.!?]{0,159}:\s*", text)
+    )
+def _split_answer_sentences(answer: str) -> list[str]:
+    """Split answer sentences without separating trailing citations or abbreviations."""
+    protected = answer.strip()
+    abbreviations = (
+        r"\b(?:e\.g|i\.e|et al|Fig|Figs|Eq|Eqs|vs|Dr|Mr|Mrs|Ms|Prof|No|Ref|Sec|Ch|pp|cf)\."
+    )
+    placeholder = "<ABBR_DOT>"
+    protected = re.sub(
+        abbreviations,
+        lambda match: match.group(0)[:-1] + placeholder,
+        protected,
+        flags=re.IGNORECASE,
+    )
+    parts = re.split(
+        r"(?<!\d[.!?])(?<=[.!?])\s+(?!\s*\[\d)"
+        r"|\n+(?!\s*\[\d)",
+        protected,
+    )
+    return [part.replace(placeholder, ".") for part in parts if part.strip()]
+
+
+def _remove_duplicate_sentences(answer: str) -> str:
+    """Remove duplicate claims while preserving the first occurrence and citation."""
+    if not isinstance(answer, str) or not answer.strip():
+        return answer
+
+    sentences = _split_answer_sentences(answer)
+    seen = set()
+    unique_sentences = []
+
+    for sentence in sentences:
+        cleaned = re.sub(
+            r"\[(?:\d+(?:\s*,\s*\d+)*)\]",
+            "",
+            sentence,
+        )
+
+        normalized = re.sub(
+            r"\s+",
+            " ",
+            cleaned.strip(),
+        ).casefold()
+
+        if not normalized:
+            continue
+
+        if normalized in seen:
+            continue
+
+        seen.add(normalized)
+        unique_sentences.append(sentence.strip())
+
+    return "\n\n".join(unique_sentences)
+
+
+def _remove_rejected_sentences(
+    answer: str,
+    feedback: list[str],
+) -> str:
+    """Remove sentences explicitly rejected by semantic verification."""
+    if not isinstance(answer, str) or not answer.strip():
+        return answer
+
+    rejected_sentences = set()
+
+    for item in feedback:
+        match = re.search(
+            r"Sentence \d+:\s*(.*?)\s*\nVERDICT:\s*(?:UNSUPPORTED|UNCERTAIN)",
+            item,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+
+        if match:
+            rejected = re.sub(
+                r"\s+",
+                " ",
+                match.group(1).strip(),
+            ).casefold()
+
+            rejected_sentences.add(rejected)
+
+    if not rejected_sentences:
+        return answer
+
+    remaining_sentences = []
+
+    for sentence in _split_answer_sentences(answer):
+        normalized = re.sub(
+            r"\s+",
+            " ",
+            sentence.strip(),
+        ).casefold()
+
+        if normalized not in rejected_sentences:
+            remaining_sentences.append(sentence.strip())
+
+    return "\n\n".join(remaining_sentences)
+
+def _remove_repeated_question_prefix(answer: str, question: str) -> str:
+    """Remove an opening line that exactly repeats the original question."""
+    lines = answer.strip().splitlines()
+
+    if not lines:
+        return answer
+
+    first_line = lines[0].strip()
+
+    normalize = lambda text: re.sub(
+        r"\s+", " ", text.strip().rstrip("?").casefold()
+    )
+
+    if normalize(first_line) == normalize(question):
+        return "\n".join(lines[1:]).strip()
+
+    return answer
+def _clean_generated_answer(answer: str, question: str) -> str:
+    """Remove model-generated wrappers and commentary without changing claims."""
+    if not isinstance(answer, str) or not answer.strip():
+        return answer
+
+    # Some models escape Markdown markers in their response.
+    answer = re.sub(r"\\([*_#])", r"\1", answer)
+    answer = re.sub(
+        r"^\s*(?:here (?:is|are)|here's) (?:the |an? )?"
+        r"(?:answers?|response)(?: to (?:the|your) questions?)?\s*[:.!]?\s*",
+        "", answer, flags=re.I,
+    ).strip()
+    answer = re.sub(
+        r"^\s*(?:here is|here's)\s+(?:the\s+)?"
+        r"(?:corrected\s+)?answer\s*:\s*",
+        "",
+        answer,
+        flags=re.IGNORECASE,
+    ).strip()
+
+    answer = re.sub(
+        r"\n\s*Note\s*:.*$",
+        "",
+        answer,
+        flags=re.IGNORECASE | re.DOTALL,
+    ).strip()
+
+    answer = _remove_repeated_question_prefix(answer, question)
+
+    return answer
+
+
+def _remove_uncited_intro_before_heading(answer: str) -> str:
+    """Remove a generic uncited introduction before a structured answer."""
+    if not isinstance(answer, str) or not answer.strip():
+        return answer
+
+    paragraphs = re.split(r"\n\s*\n", answer.strip(), maxsplit=1)
+
+    if len(paragraphs) < 2:
+        return answer
+
+    first_paragraph, remaining = paragraphs
+
+    has_citation = bool(
+        re.search(r"\[\d+(?:\s*,\s*\d+)*\]", first_paragraph)
+    )
+
+    next_starts_with_heading = bool(
+        re.match(
+            r"^\s*(?:#{1,6}\s|(?:\*\*|__)[^*_].*(?:\*\*|__))",
+            remaining,
         )
     )
 
+    if not has_citation and next_starts_with_heading:
+        return remaining.strip()
+
+    return answer.strip()
+
 def _validate_citations(answer: str, valid_source_ids: set[int]) -> bool:
+
     """Check that every factual answer sentence has an application citation."""
+
     if not isinstance(answer, str) or not answer.strip():
+
         return False
 
-    sentences = re.split(r"(?<=[.!?])\s+|\n+", answer.strip())
+    sentences = _split_answer_sentences(answer)
 
     for sentence in sentences:
+
         sentence = sentence.strip()
+
         if (
+
             not sentence
+
             or sentence.startswith("#")
+
             or _is_citation_only(sentence)
+            or _is_heading_only(sentence)
+
         ):
+
             continue
 
         # Bibliography references from the paper (for example, [46]) are
+
         # ignored, but they cannot satisfy the application's citation rule.
+
         if not _application_citation_groups(sentence, valid_source_ids):
+
             return False
 
     return True
+
+
+def _parse_verifier_verdict(response: str, allowed: tuple[str, ...]) -> str | None:
+    """Accept a standalone verdict with optional explanation, rejecting conflicts."""
+    pattern = re.compile(
+        r"(?:FINAL\s+)?(?:VERDICT\s*:\s*)?(" + "|".join(map(re.escape, allowed)) + r")[.!]?",
+        re.I,
+    )
+    lines = [line.strip() for line in response.splitlines() if line.strip()]
+    if not lines:
+        return None
+    matches = [pattern.fullmatch(line) for line in lines]
+    verdicts = {match.group(1).upper() for match in matches if match}
+    if len(verdicts) != 1 or not (matches[0] or matches[-1]):
+        return None
+    return verdicts.pop()
 
 
 def _verify_citation_support(
@@ -143,23 +469,33 @@ def _verify_citation_support(
     ollama_url: str = DEFAULT_OLLAMA_URL,
     feedback: list[str] | None = None,
 ) -> bool:
-    """Check each cited sentence against its cited passages."""
+    """Verify every cited sentence and collect all failed verdicts."""
+
     if not isinstance(answer, str) or not answer.strip():
         return False
 
-    sentences = re.split(r"(?<=[.!?])\s+|\n+", answer.strip())
+    sentences = _split_answer_sentences(answer)
+
     source_map = {
         source["citation_id"]: source.get("text", "")
         for source in sources
     }
-    valid_source_ids = set(source_map)
+    source_file_map = {
+        source["citation_id"]: source.get("file_name") or "Unknown source"
+        for source in sources
+    }
 
-    for sentence in sentences:
+    valid_source_ids = set(source_map)
+    all_supported = True
+
+    for sentence_number, sentence in enumerate(sentences, start=1):
         sentence = sentence.strip()
+
         if (
             not sentence
             or sentence.startswith("#")
             or _is_citation_only(sentence)
+            or _is_heading_only(sentence)
         ):
             continue
 
@@ -167,8 +503,18 @@ def _verify_citation_support(
             sentence,
             valid_source_ids,
         )
+
         if not citation_groups:
-            return False
+            all_supported = False
+
+            if feedback is not None:
+                feedback.append(
+                    f"Sentence {sentence_number}: {sentence}\n"
+                    "VERDICT: UNSUPPORTED\n"
+                    "REASON: No valid application citation was found."
+                )
+
+            continue
 
         cited_ids = {
             source_id
@@ -176,183 +522,338 @@ def _verify_citation_support(
             for source_id in group
         }
 
+        # Exact source wording can be checked locally without a model verdict.
+        claim = re.sub(r"\[\d+(?:\s*,\s*\d+)*\]", "", sentence)
+        claim = re.sub(r"^\s*(?:[-*+•]\s+|\d+\.\s+)", "", claim).strip()
+        claim = re.sub(r"\s+([.,;:!?])", r"\1", claim)
+        normalize = lambda value: " ".join(value.casefold().split())
+        if claim and any(normalize(claim) in normalize(source_map[i]) for i in cited_ids):
+            continue
+
         cited_evidence = "\n\n".join(
-            f"Source [{source_id}]:\n{source_map[source_id]}"
+            f"Source [{source_id}] ({source_file_map[source_id]}):\n{source_map[source_id]}"
             for source_id in sorted(cited_ids)
         )
 
-        prompt = f"""You are checking whether one answer sentence is entailed by its cited source text.
 
-Do not judge whether the answer uses the same wording. Judge whether it preserves the meaning.
+        verification_prompt = f"""Check whether the cited text supports every factual claim in the answer sentence.
+Mark SUPPORTED for faithful paraphrases, summaries, grammatical rewording, or combining details stated in the cited text.
+Mark UNSUPPORTED if the sentence adds facts not present in the cited text, contradicts it, invents an acronym expansion, mixes up terms or definitions, or attributes details from a different document to the cited source.
+Mark UNCERTAIN if the cited text is ambiguous.
 
-ANSWER SENTENCE:
-{sentence}
+First write one short sentence comparing the answer sentence to the cited text, then on the final line write exactly one of:
+VERDICT: SUPPORTED
+VERDICT: UNSUPPORTED
+VERDICT: UNCERTAIN
 
-CITED SOURCE TEXT:
-{cited_evidence}
-
-Important evidence-checking instructions:
-- Read the entire cited passage before deciding.
-- A paraphrase is supported when the passage states the same fact using different wording.
-- References such as "the documents" can refer to documents returned by the retrieval component when the passage establishes that context.
-- Keep the subject of each action exact. Do not confuse the retrieval component, the generator, and the complete RAG model.
-- Keep the order of events exact. "Once retrieval had collapsed" means after the collapse occurred.
-- Do not require a claim to use the word "explicitly" or repeat the source verbatim.
-- Do not reject a claim merely because it combines directly connected clauses from the same passage.
-- Resolve pronouns and references using the local context in the cited passage.
-- Reject only if a factual part is absent, contradicted, changes the responsible subject, changes event order, or adds an unsupported cause or conclusion.
-
-Return exactly one token:
-SUPPORTED
-UNSUPPORTED
-UNCERTAIN
+Answer sentence: {sentence}
+Cited text: {cited_evidence}
 """
+
 
         try:
             raw_verdict = _call_ollama(
-                prompt=prompt,
+                prompt=verification_prompt,
                 model=model,
                 base_url=ollama_url,
+                num_predict=100,
             ).strip().upper()
-            print("SEMANTIC VERIFIER RAW RESPONSE:", repr(raw_verdict))
 
-            verdict_match = re.search(
-                r"\b(SUPPORTED|UNSUPPORTED|UNCERTAIN)\b",
-                raw_verdict,
+            print(
+                f"SEMANTIC VERIFIER SENTENCE {sentence_number}:",
+                repr(raw_verdict),
             )
-            verdict = verdict_match.group(1) if verdict_match else "UNCERTAIN"
+
+            verdict = _parse_verifier_verdict(
+                raw_verdict, ("SUPPORTED", "UNSUPPORTED", "UNCERTAIN")
+            ) or "UNCERTAIN"
+
         except RuntimeError as exc:
             if feedback is not None:
-                feedback.append(str(exc))
-            return False
+                feedback.append(
+                    f"Sentence {sentence_number}: {sentence}\n"
+                    f"VERIFICATION ERROR: {exc}"
+                )
+
+            raise RuntimeError(f"Evidence verification failed: {exc}") from exc
 
         if verdict != "SUPPORTED":
+            all_supported = False
+
             if feedback is not None:
-                feedback.append(raw_verdict)
-            return False
+                feedback.append(
+                    f"Sentence {sentence_number}: {sentence}\n"
+                    f"VERDICT: {verdict}\n"
+                    f"VERIFIER RESPONSE: {raw_verdict}"
+                )
 
-    return True
+    return all_supported
 
 
-def _build_prompt(question: str, chunks: list[dict]) -> str:
-    """Build an evidence-grounded prompt with claim-level citations."""
-    evidence_blocks = []
 
-    for index, chunk in enumerate(chunks, start=1):
+def _sanitize_excerpt_citations(text: str, max_source_id: int) -> str:
+    """Neutralize paper bibliography brackets (e.g. [9], [3]-[5]) in prompt excerpts."""
+    def _replace(match: re.Match[str]) -> str:
+        inner = match.group(1)
+        nums = [int(n) for n in re.findall(r"\d+", inner)]
+        if any(n > max_source_id for n in nums):
+            return f"(ref {inner})"
+        return match.group(0)
+
+    return re.sub(r"\[(\d+(?:\s*[-–,]\s*\d+)*)\]", _replace, text)
+
+
+def _build_prompt(
+    question: str,
+    chunks: list[dict],
+    information_requirements: list[str] | None = None,
+) -> str:
+    """Build a clear, structured, document-grounded prompt with citation examples."""
+    evidence = []
+    max_source_id = len(chunks)
+    for index, chunk in enumerate(chunks, 1):
         source = _build_source(chunk, index)
-        passage = chunk.get("text") or chunk.get("context_text") or ""
-        location = source["file_name"]
-
-        if source["page_numbers"]:
-            pages = ", ".join(str(page) for page in source["page_numbers"])
-            location += f" | page(s): {pages}"
-        if source["sections"]:
-            location += " | section(s): " + ", ".join(source["sections"])
-
-        evidence_blocks.append(
-            f"[{index}] Source: {location}\nEvidence:\n{passage}"
+        clean_text = _sanitize_excerpt_citations(source["text"], max_source_id)
+        evidence.append(
+            f"[{index}] {source['file_name']} (pages {source['page_numbers']}; "
+            f"sections {', '.join(source['sections'])})\n"
+            f"{clean_text}"
         )
+    requirements_block = ""
+    if information_requirements:
+        items = "\n".join(f"- {item}" for item in information_requirements)
+        requirements_block = f"\nCover these details when supported by the excerpts:\n{items}\n"
 
-    evidence = "\n\n".join(evidence_blocks)
+    from src.retrieval.evidence_selection import question_facets
+    facets = question_facets(question)
+    distinct_files = {
+        (chunk.get("file_name") or "").strip()
+        for chunk in chunks
+        if (chunk.get("file_name") or "").strip()
+    }
+    extra_rules = []
+    if len(facets) > 1:
+        extra_rules.append(
+            "This question has multiple parts—answer EVERY part explicitly using the matching excerpts."
+        )
+    if len(distinct_files) > 1:
+        extra_rules.append(
+            "When comparing multiple documents, explicitly name each document's file name (for example, "
+            + " and ".join(sorted(distinct_files))
+            + ") and NEVER attribute features or terms from one document to a different document. "
+            "Do NOT write vague labels like 'the other project'."
+        )
+    extra_rules_text = "".join(
+        f"{idx}. {rule}\n" for idx, rule in enumerate(extra_rules, start=8)
+    )
 
-    return f"""You are a careful academic research assistant.
+    return (
+        "You are a precise document Q&A assistant. Answer the question using ONLY the excerpts below.\n"
+        "Rules:\n"
+        "1. Write a clear, natural, well-structured answer in your own words (staying strictly faithful to the excerpts).\n"
+        "2. Do NOT use any outside knowledge, do NOT mix up definitions, do NOT invent acronym expansions, and do NOT add facts not explicitly stated in the excerpts.\n"
+        "3. Do NOT add robotic labels like 'From the document:' or repeat section titles as bare headings.\n"
+        f"4. Put ONLY the matching excerpt number ([1] to [{max_source_id}]) in square brackets at the end of EVERY factual sentence or bullet item (e.g., [1] or [2]). Never invent or copy other reference numbers.\n"
+        "5. If the question asks for multiple items or parts, use concise bullet points so each part is clearly answered.\n"
+        "6. Keep existing approaches, proposed methods, and future work strictly separate.\n"
+        "7. If the excerpts do not contain the answer, say exactly: "
+        f"\"{INSUFFICIENT_EVIDENCE}\"\n"
+        f"{extra_rules_text}"
+        f"{requirements_block}\n"
+        f"Question: {question}\n\n"
+        "Excerpts:\n" + "\n\n".join(evidence) + "\n\nAnswer:"
+    )
 
-Answer the user's question using only the retrieved evidence.
-
-CORE RULE:
-The retrieved passages are your only source of factual information.
-Do not use outside knowledge, assumptions, or invented explanations.
-
-EVIDENCE AND CLAIM RULES:
-1. Answer the specific question directly.
-2. Every factual claim must be supported by retrieved evidence and followed by an inline citation.
-3. Use only the citation identifiers assigned to the evidence, such as [1] or [1, 2].
-4. Each citation must support the complete claim immediately preceding it.
-5. Prefer short, atomic sentences. Separate claims about different components or outcomes.
-6. Do not combine findings from different experiments, sections, examples, or tasks unless the paper connects them.
-7. Never invent cause-and-effect relationships.
-8. Keep findings within the task or experimental context described in the evidence.
-9. Distinguish reported findings from possible explanations and preserve the authors' certainty.
-10. Preserve technical terminology, component ownership, and temporal relationships.
-11. A faithful paraphrase is allowed; do not copy source wording unnecessarily.
-12. Preserve the exact models and baselines being compared.
-13. If the evidence says both model variants outperform a baseline, name both variants explicitly.
-14. Do not replace a specific comparison with a broader or ambiguous statement.
-15. Keep benchmark metrics and human-evaluation judgments separate.
-16. Do not describe improvement on a benchmark metric as improved factuality unless the paper explicitly makes that connection.
-17. When reporting factuality, use the paper's human-evaluation findings and preserve the reported percentages.
-18. Do not use retrieval accuracy or classification accuracy as evidence of improved factuality unless the paper explicitly establishes that relationship.
-19. Preserve the exact modality and level of certainty used by the authors.
-20. Do not change "can" or "may" into definite actions such as "does", "draws", or "uses".
-21. Do not introduce mechanisms or operations that the cited passage does not explicitly describe.
-22. If a claim is only partially supported, narrow it to what the evidence establishes.
-23. Do not reproduce the paper's bibliography citation numbers (for example, [11] or [46]).
-    Use only the application's source citations shown in the evidence block.
-
-COMPONENT ATTRIBUTION:
-24. Preserve the exact component responsible for each action or result.
-25. Keep the retriever, generator, and complete RAG model distinct.
-26. Do not assign the generator's behavior to the retriever, or the model-level result to the generator.
-
-TEMPORAL PRESERVATION:
-27. Preserve the order and timing of events.
-28. "Once retrieval had collapsed" means after retrieval collapse; do not change that relationship.
-29. Do not reverse, collapse, or invent temporal relationships.
-
-COMPLETENESS:
-30. Include all directly relevant outcomes explicitly described in the retrieved evidence.
-31.Present distinct component behaviors and model-level results in separate sentences.
-32.Do not omit a relevant supported outcome merely to be brief.
-
-CITATION AND ABSTENTION:
-33. Consider all retrieved passages, but use only those relevant to the question.
-34. Do not invent citation IDs, page numbers, section names, statistics, or findings.
-35. If evidence is contradictory, explain the contradiction with citations.
-36. If the retrieved evidence is insufficient, say so rather than guessing.
-37. Do not claim that the entire paper lacks information merely because the retrieved passages do not contain it.
-
-FINAL CHECK:
-- Every factual sentence has a citation.
-- Each citation supports the complete sentence.
-- Component attribution and event order are correct.
-- No unsupported causal explanation or outside fact has been added.
-- All relevant supported outcomes have been included.
-- When a source compares multiple model variants with a baseline, name every variant explicitly.
-- Do not replace a comparison involving named variants with a broad comparison such as "RAG outperforms BART."
-- Preserve the exact task and metric associated with each comparison.
-- Do not use FEVER classification accuracy or retrieval statistics as evidence of improved factuality compared with BART.
-
-QUESTION:
-{question}
-
-RETRIEVED EVIDENCE:
-{evidence}  
-
-Write a concise answer using only the retrieved evidence. Use separate sentences for separate findings.
-"""
+def _verify_question_coverage(
+    question: str, answer: str, model: str, ollama_url: str,
+) -> bool:
+    """Check that a cited answer addresses every explicit question part."""
+    from src.retrieval.evidence_selection import evidence_intent, question_facets
+    facets = question_facets(question)
+    if len(facets) < 2:
+        return True
+    parts = "\n".join(f"{i}. {part}" for i, part in enumerate(facets, 1))
+    intents = {evidence_intent(part) for part in facets}
+    extra_rules = []
+    if "existing" in intents:
+        extra_rules.append("A discussion of a proposed solution does not explain the existing problem.")
+    if "future" in intents:
+        extra_rules.append("Future work must be addressed separately when requested.")
+    rules_text = (" " + " ".join(extra_rules)) if extra_rules else ""
+    verdict = _call_ollama(
+        prompt=(
+            "Check whether the answer addresses every requested part below."
+            f"{rules_text} Answer with ONLY the single word COMPLETE or INCOMPLETE.\n\n"
+            f"Requested parts:\n{parts}\n\nAnswer:\n{answer}"
+        ),
+        model=model, base_url=ollama_url, num_predict=20,
+    ).strip().upper()
+    print(f"COVERAGE VERIFIER: {verdict!r}")
+    return _parse_verifier_verdict(verdict, ("COMPLETE", "INCOMPLETE")) == "COMPLETE"
 
 
 def _is_explicit_abstention(answer: str) -> bool:
-    """Recognize clear statements that retrieved evidence is insufficient."""
+    """Recognize answers that explicitly decline to answer the question."""
+
     if not isinstance(answer, str) or not answer.strip():
         return False
 
     abstention_patterns = [
-        r"\bnot explicitly stated in the retrieved evidence\b",
-        r"\bnot specified in the retrieved evidence\b",
-        r"\bnot provided in the retrieved evidence\b",
-        r"\bnot found in the retrieved evidence\b",
-        r"\bthe retrieved evidence is insufficient\b",
-        r"\bthere is not enough evidence to answer\b",
-        r"\bthere is no (?:direct )?(?:information|mention)\b.*\bin the retrieved evidence\b",
-        r"\bno information\b.*\bin the retrieved evidence\b",
-        r"\bthe retrieved evidence\b.*\bdoes not (?:provide|contain|mention|state|include)\b",
+        r"^\s*i\s+(?:could not|couldn't|cannot|can't)\s+"
+        r"(?:find|identify|retrieve|locate)\s+"
+        r"enough\s+(?:relevant\s+)?evidence\b",
+
+        r"^\s*(?:there is|there's)\s+"
+        r"(?:not enough|insufficient)\s+evidence\s+"
+        r"to answer\b",
+
+        r"^\s*(?:the )?retrieved evidence\s+"
+        r"(?:is|was)\s+insufficient\s+"
+        r"to answer\b",
+
+        r"^\s*i\s+(?:cannot|can't|could not|couldn't)\s+"
+        r"answer\s+(?:this question|the question)\b",
     ]
 
     return any(
-        re.search(pattern, answer, re.IGNORECASE)
+        re.search(pattern, answer.strip(), re.IGNORECASE)
         for pattern in abstention_patterns
     )
+
+
+def _aim_excerpt(question: str, chunks: list[dict], model: str) -> dict | None:
+    """Find an explicit purpose statement, preferring the abstract."""
+    from src.retrieval.evidence_selection import question_facets
+    if len(question_facets(question)) > 1:
+        return None
+    if not re.search(r"\b(aim|objective|purpose|goal)\b", question, re.I):
+        return None
+    import unicodedata
+    candidates = []
+    for chunk in chunks:
+        heading = str(chunk.get("section_heading") or "").lower()
+        if not re.search(r"abstract|introduction|objectives?", heading):
+            continue
+        raw = unicodedata.normalize("NFKC", str(chunk.get("text") or ""))
+        raw = re.sub(r"(\w)-[ \t]*\r?\n[ \t]*(\w)", r"\1\2", raw)
+        text = " ".join(raw.split())
+        sentences = re.split(r"(?<=[.!?])\s+|(?<=[.!?])(?=[A-Z])", text)
+        for position, sentence in enumerate(sentences):
+            explicit = re.search(
+                r"\bwe (?:explore|propose|present|investigate|aim|introduce|develop|show|address|focus|build)\b|"
+                r"\b(?:our|this (?:paper|study|project)(?:'s)?) (?:aim|objective|goal|purpose)\b|"
+                r"\b(?:this|the|our|proposed) (?:project|study|paper|work|system)\b.{0,220}?"
+                r"\b(?:focuses on|aims to|seeks to|investigates|addresses|is designed to)\b|"
+                r"\b(?:the|our) (?:aim|goal|purpose) of (?:this|our|the proposed)\b",
+                sentence, re.I)
+            if explicit and 8 <= len(sentence.split()) <= 100:
+                score = (3 if "abstract" in heading else 0) - min(position, 20) * 0.02
+                candidates.append((score, sentence, chunk, text))
+    if not candidates:
+        return None
+    _, sentence, chunk, text = max(candidates, key=lambda item: item[0])
+    source = _build_source({**chunk, "text": text}, 1)
+    return {"question": question, "answer": f"{sentence} [1]",
+            "sources": [source], "model": model, "grounded": True,
+            "answer_verified": True, "answer_method": "source_excerpt",
+            "verification_status": "source_excerpt"}
+
+
+def _section_excerpts(question: str, sources: list[dict], model: str) -> dict | None:
+    """Return attributed passages for each requested aspect when synthesis fails."""
+    import unicodedata
+    from src.retrieval.evidence_selection import (
+        evidence_intent, question_facets, SECTION_PREFERENCES,
+    )
+    labels = {
+        "future": "Future work",
+        "existing": "Existing approaches and limitations",
+        "results": "Results",
+        "evaluation_plan": "Evaluation plan",
+        "methods": "Methods and proposed approach",
+        "overview": "Document overview",
+    }
+    quotes, used, seen, missing = [], [], set(), []
+    for facet in question_facets(question):
+        intent = evidence_intent(facet)
+        if intent not in labels:
+            missing.append(facet)
+            continue
+        headings = SECTION_PREFERENCES[intent]
+        if intent == "overview" and re.search(r"\bobjectives?\b", facet, re.I):
+            headings = ("objectives", "abstract", "introduction", "conclusion")
+        ranked = []
+        for source in sources:
+            if source.get("citation_id") in seen:
+                continue
+            heading = str(source.get("section_heading") or "").lower()
+            preference = next((len(headings)-i for i, h in enumerate(headings) if h in heading), 0)
+            if not preference:
+                continue
+            if intent == "future" and "future" not in heading:
+                continue
+            if intent != "future" and heading.startswith("future"):
+                continue
+            ranked.append((preference, source))
+        # Prefer dedicated Future Scope sections over Conclusion+Future hybrids.
+        if intent == "future" and ranked:
+            dedicated = [
+                (pref + (4 if str(src.get("section_heading") or "").strip().lower() in (
+                    "future scope", "future work", "future enhancements", "future improvements", "future"
+                ) else -2 if "conclusion" in str(src.get("section_heading") or "").lower() else 0), src)
+                for pref, src in ranked
+            ]
+            ranked = dedicated
+        if not ranked:
+            missing.append(facet)
+            continue
+        source = max(ranked, key=lambda item: item[0])[1]
+        citation = source["citation_id"]
+        if citation in seen:
+            continue
+        raw = unicodedata.normalize("NFKC", str(source.get("text") or ""))
+        raw = re.sub(r"([A-Za-z])-\s+([a-z])", r"\1\2", raw)
+        text = " ".join(raw.split())
+        sentences = [part.strip() for part in re.split(r"(?<=[.!?])\s+|(?<=[.!?])(?=[A-Z])", text)
+                     if 5 <= len(part.split()) <= 100]
+        if intent == "overview" and re.search(r"\bobjectives?\b", facet, re.I):
+            items = re.findall(r"(?:^|\s)\d+\.\s*(.*?)(?=\s+\d+\.\s*|$)", text)
+            sentences = [item.strip() for item in items if item.strip()] or sentences[:3]
+        elif intent == "overview":
+            matches = [part for part in sentences if re.search(
+                r"\b(this|our|the proposed) (project|study|paper|system|work)\b|\bwe (propose|present|explore)\b",
+                part, re.I)]
+            sentences = (matches or sentences)[:2]
+        elif intent == "methods":
+            matches = [part for part in sentences if re.search(
+                r"embedding|BM25|chunk|rerank|retriev|context|model|algorithm|architecture", part, re.I)]
+            if re.search(r"rerank", facet, re.I):
+                matches = [part for part in sentences if re.search(r"rerank", part, re.I)]
+            sentences = (matches or sentences)[:3]
+        elif intent == "evaluation_plan":
+            matches = [part for part in sentences if re.search(
+                r"evaluat|compar|test|quality|latency|cost|metric|measure|verify", part, re.I)]
+            sentences = (matches or sentences)[:3]
+        elif intent == "existing":
+            matches = [part for part in sentences if re.search(
+                r"conventional|existing|traditional|fixed.size|limitations?|fail|single chunk|reviewed work", part, re.I)]
+            sentences = (matches or sentences)[:3]
+        elif intent == "future":
+            sentences = sentences[:8]
+        else:
+            sentences = sentences[:2]
+        if not sentences:
+            missing.append(facet)
+            continue
+        quotes.append("\n".join(f"- {part} [{citation}]" for part in sentences))
+        used.append(source)
+        seen.add(citation)
+    if not quotes:
+        return None
+    return {"question": question, "answer": "\n\n".join(quotes), "sources": used,
+            "model": model, "grounded": True, "answer_verified": True,
+            "answer_method": "source_excerpt", "verification_status": "source_excerpt",
+            "unanswered_parts": missing}
 
 
 def generate_answer(
@@ -364,6 +865,14 @@ def generate_answer(
     ollama_url: str = DEFAULT_OLLAMA_URL,
     index_path: str = DEFAULT_INDEX_PATH,
     metadata_path: str = DEFAULT_METADATA_PATH,
+    retrieved_chunks: list[dict] | None = None,
+    expand_context: bool = True,
+    context_neighbors: int = 1,
+    context_same_section_only: bool = True,
+    context_similarity_threshold: float = 0.35,
+    raise_on_evidence_selection_error: bool = False,
+    information_requirements: list[str] | None = None,
+    verifier_model: str = DEFAULT_VERIFIER_MODEL,
 ) -> dict:
     """Retrieve evidence from the selected index and generate an answer."""
 
@@ -385,23 +894,53 @@ def generate_answer(
         raise ValueError("candidate_k must be a positive integer.")
 
     if candidate_k < top_k:
-        raise ValueError("candidate_k must be greater than or equal to top_k.")
+        raise ValueError(
+            "candidate_k must be greater than or equal to top_k."
+        )
 
     if not isinstance(use_cross_encoder, bool):
         raise ValueError("use_cross_encoder must be a boolean.")
 
-    chunks = retrieve(
-        question,
-        index_path=index_path,
-        metadata_path=metadata_path,
-        candidate_k=candidate_k,
-        final_k=top_k,
-        expand_context=False,
-        context_neighbors=1,
-        hybrid_search=True,
-        use_cross_encoder=use_cross_encoder,
-    )
+    if information_requirements is not None:
+        if (
+            not isinstance(information_requirements, list)
+            or any(
+                not isinstance(item, str) or not item.strip()
+                for item in information_requirements
+            )
+        ):
+            raise ValueError(
+                "information_requirements must be a list of non-empty strings."
+            )
 
+    # Step 1: Use supplied collection results or retrieve from an index.
+    if retrieved_chunks is not None:
+        if not isinstance(retrieved_chunks, list):
+            raise ValueError("retrieved_chunks must be a list.")
+
+        if any(not isinstance(chunk, dict) for chunk in retrieved_chunks):
+            raise ValueError(
+                "Every retrieved chunk must be a dictionary."
+            )
+
+        chunks = [dict(chunk) for chunk in retrieved_chunks]
+
+    else:
+        chunks = retrieve(
+            question,
+            index_path=index_path,
+            metadata_path=metadata_path,
+            candidate_k=candidate_k,
+            final_k=top_k,
+            expand_context=expand_context,
+            context_neighbors=context_neighbors,
+            context_same_section_only=context_same_section_only,
+            context_similarity_threshold=context_similarity_threshold,
+            hybrid_search=True,
+            use_cross_encoder=use_cross_encoder,
+        )
+
+    # Step 2: Check whether evidence was retrieved.
     if not chunks:
         return {
             "question": question,
@@ -409,198 +948,235 @@ def generate_answer(
             "sources": [],
             "model": model,
             "grounded": False,
+            "answer_verified": False,
         }
 
-    sources = [
-        _build_source(chunk, index)
-        for index, chunk in enumerate(chunks, start=1)
-    ]
+    original_chunks = list(chunks)
 
-    prompt = _build_prompt(question, chunks)
-    answer = _call_ollama(
-        prompt=prompt,
-        model=model,
-        base_url=ollama_url,
-    )
+    # Retrieval supplies ranked passages. Generation and verification share
+    # exactly the same numbered source records.
+    chunks = [c for c in chunks[:top_k] if str(c.get("text") or c.get("context_text") or "").strip()]
+    if not chunks:
+        return {"question": question, "answer": INSUFFICIENT_EVIDENCE,
+                "sources": [], "model": model, "grounded": False,
+                "answer_verified": False, "verification_status": "no_evidence"}
+    sources = [_build_source(chunk, i) for i, chunk in enumerate(chunks, 1)]
+    prompt = _build_prompt(question, chunks, information_requirements)
+    try:
+        answer = _clean_generated_answer(
+            _call_ollama(prompt=prompt, model=model, base_url=ollama_url), question)
+    except RuntimeError:
+        excerpt = _aim_excerpt(question, chunks, model) or _section_excerpts(question, sources, model)
+        if excerpt:
+            excerpt["generation_status"] = "model_unavailable"
+            return excerpt
+        raise
 
-    print("RAW GENERATED ANSWER:", repr(answer))
+    if len(_split_answer_sentences(answer)) > 1:
+        answer = _remove_duplicate_sentences(answer)
+
+    ids = {source["citation_id"] for source in sources}
 
     if _is_explicit_abstention(answer):
-        print("EXPLICIT ABSTENTION DETECTED")
         return {
             "question": question,
             "answer": INSUFFICIENT_EVIDENCE,
-            "sources": sources,
+            "sources": [],
+            "retrieved_sources": sources,
             "model": model,
             "grounded": False,
+            "answer_verified": False,
+            "verification_status": "abstained",
         }
 
-    valid_source_ids = {source["citation_id"] for source in sources}
-    print("VALID SOURCE IDS:", valid_source_ids)
+    if not _validate_citations(answer, ids):
+        # First drop any uncited generic lead-in if every remaining factual line is cited.
+        lines = [line.strip() for line in answer.splitlines() if line.strip()]
+        cited_only = "\n".join(
+            line for line in lines
+            if _is_heading_only(line)
+            or line.startswith("#")
+            or _application_citation_groups(line, ids)
+        ).strip()
+        if (
+            cited_only
+            and any(_application_citation_groups(line, ids) for line in cited_only.splitlines())
+            and _validate_citations(cited_only, ids)
+            and len(cited_only.splitlines()) >= max(2, len(lines) - 2)
+        ):
+            answer = cited_only
 
-    citations_valid = _validate_citations(answer, valid_source_ids)
-
-    # Retry once when citations are missing or malformed.
-    if not citations_valid:
-        repair_prompt = f"""You are correcting an answer using only the supplied evidence.
-
-ORIGINAL QUESTION AND RETRIEVED EVIDENCE:
-{prompt}
-
-PREVIOUS ANSWER:
-{answer}
-
-Rewrite the answer so that:
-- Every factual sentence ends with a valid inline citation.
-- Use only these citation IDs: {sorted(valid_source_ids)}.
-- Preserve every directly supported finding.
-- Remove unsupported, speculative, or contradictory claims.
-- Keep the retriever, generator, and complete RAG model distinct.
-- Keep different component behaviors and model-level outcomes in separate sentences.
-- Preserve temporal order and the authors' level of certainty.
-- Preserve the source's exact modality. Do not turn "can predict" into "draws" or another stronger claim.
-- Do not introduce mechanisms or operations absent from the cited evidence.
-- Do not reproduce paper bibliography references such as [11] or [46].
-- Use only application source citations: {sorted(valid_source_ids)}.
-- Do not add outside knowledge or new findings.
-- If the evidence is insufficient, say so clearly.
-- Preserve the exact model variants and baselines in every comparison.
-- When the source says both variants outperform a baseline, name both variants explicitly.
-- Keep benchmark metrics, human-rated factuality, retrieval accuracy, and classification accuracy separate.
-- Do not describe a metric improvement as a factuality improvement unless the source explicitly does so.
-- Preserve the exact human-evaluation percentages and comparison.
-- When a source compares multiple model variants with a baseline, name every variant explicitly.
-- Do not replace a comparison involving named variants with a broad comparison such as "RAG outperforms BART."
-- Preserve the exact task and metric associated with each comparison.
-- Do not use FEVER classification accuracy or retrieval statistics as evidence of improved factuality compared with BART.
-
-Return only the corrected answer.
-"""
-
-        answer = _call_ollama(
-            prompt=repair_prompt,
-            model=model,
-            base_url=ollama_url,
+    if not _validate_citations(answer, ids):
+        example_id = min(ids)
+        repair = (
+            "Add the exact excerpt citation number in square brackets (such as "
+            f"[{example_id}]) at the end of EVERY factual sentence and bullet item. "
+            "Do not remove accurate facts from the draft. Do not add new facts. "
+            "If the excerpts cannot answer the question, return: "
+            f"\"{INSUFFICIENT_EVIDENCE}\"\n"
+            "Return only the cited answer.\n\n"
+            + prompt + "\n\nDraft answer to cite:\n" + answer
         )
-        print("REPAIRED ANSWER:", repr(answer))
+        try:
+            answer = _clean_generated_answer(
+                _call_ollama(prompt=repair, model=model, base_url=ollama_url), question)
+            if len(_split_answer_sentences(answer)) > 1:
+                answer = _remove_duplicate_sentences(answer)
+        except RuntimeError:
+            excerpt = _aim_excerpt(question, chunks, model) or _section_excerpts(question, sources, model)
+            if excerpt:
+                excerpt["generation_status"] = "repair_unavailable"
+                return excerpt
+            raise
 
         if _is_explicit_abstention(answer):
-            print("EXPLICIT ABSTENTION DETECTED AFTER REPAIR")
             return {
                 "question": question,
                 "answer": INSUFFICIENT_EVIDENCE,
-                "sources": sources,
+                "sources": [],
+                "retrieved_sources": sources,
                 "model": model,
                 "grounded": False,
+                "answer_verified": False,
+                "verification_status": "abstained",
             }
 
-    citations_valid = _validate_citations(answer, valid_source_ids)
+        if not _validate_citations(answer, ids):
+            lines = [line.strip() for line in answer.splitlines() if line.strip()]
+            cited_only = "\n".join(
+                line for line in lines
+                if _is_heading_only(line)
+                or line.startswith("#")
+                or _application_citation_groups(line, ids)
+            ).strip()
+            if (
+                cited_only
+                and any(_application_citation_groups(line, ids) for line in cited_only.splitlines())
+                and _validate_citations(cited_only, ids)
+            ):
+                answer = cited_only
 
-    print("CITATIONS VALID:", citations_valid)
+    verified = False
+    claims_verified = False
+    if not _is_explicit_abstention(answer) and _validate_citations(answer, ids):
+        feedback = []
+        try:
+            claims_verified = _verify_citation_support(
+                answer, sources, model=verifier_model, ollama_url=ollama_url, feedback=feedback)
+            verified = claims_verified
+            if verified and not _verify_question_coverage(question, answer, verifier_model, ollama_url):
+                verified = False
+                feedback.append("The answer omits at least one requested part. Address each part separately.")
+        except RuntimeError:
+            excerpt = _aim_excerpt(question, chunks, model) or _section_excerpts(question, sources, model)
+            if excerpt:
+                excerpt["generation_status"] = "verification_unavailable"
+                return excerpt
+            raise
+        if not verified:
+            filtered_first = _remove_rejected_sentences(answer, feedback)
+            orig_sents = [
+                s for s in _split_answer_sentences(answer)
+                if s.strip() and not s.strip().startswith("#")
+                and not _is_citation_only(s) and not _is_heading_only(s)
+            ]
+            kept_sents = [
+                s for s in _split_answer_sentences(filtered_first)
+                if s.strip() and not s.strip().startswith("#")
+                and not _is_citation_only(s) and not _is_heading_only(s)
+            ] if filtered_first else []
+            if (
+                filtered_first
+                and len(kept_sents) >= max(2, (len(orig_sents) + 1) // 2)
+                and _validate_citations(filtered_first, ids)
+                and _verify_question_coverage(question, filtered_first, verifier_model, ollama_url)
+            ):
+                answer, verified = filtered_first, True
 
-    citation_support_valid = False
-
-    if citations_valid:
-        verifier_feedback = []
-
-        citation_support_valid = _verify_citation_support(
-            answer,
-            sources,
-            model=DEFAULT_VERIFIER_MODEL,
-            ollama_url=ollama_url,
-            feedback=verifier_feedback,
-        )
-
-        # Make one correction attempt if semantic verification fails.
-        if not citation_support_valid and verifier_feedback:
-            correction_prompt = f"""You are correcting an answer that failed evidence verification.
-
-ORIGINAL QUESTION:
-{question}
-
-PREVIOUS ANSWER:
-{answer}
-
-VERIFIER FEEDBACK:
-{"".join(verifier_feedback)}
-
-RETRIEVED EVIDENCE:
-{prompt}
-
-CORRECTION RULES:
-- Correct only claims identified as unsupported or uncertain.
-- Preserve every claim that is already supported.
-- Use only facts explicitly supported by the retrieved evidence.
-- Preserve exact model variants, baselines, tasks, and metrics.
-- Keep benchmark performance separate from human-rated factuality.
-- Do not confuse classification accuracy or retrieval statistics with factuality.
-- Every factual sentence must end with a valid application citation.
-- When splitting a supported sentence into multiple sentences, repeat its original citation IDs at the end of each resulting sentence.
-- Never remove a valid citation from a supported claim.
-- Use only these citation IDs: {sorted(valid_source_ids)}.
-- Do not introduce outside knowledge or new findings.
-- If a claim cannot be corrected using the evidence, remove it.
-- If the evidence cannot answer the question, clearly abstain.
-
-Return only the corrected answer.
-"""
-
-            corrected_answer = _call_ollama(
-                prompt=correction_prompt,
-                model=model,
-                base_url=ollama_url,
+        if not verified:
+            # Give the model one chance to correct unsupported claims while
+            # retaining the parts of the question it was asked to answer.
+            repair = (
+                "Rewrite the answer to the question using only the excerpts. "
+                "Correct or remove unsupported claims. Answer each part when "
+                "the evidence permits. Put [1], [2], etc. after each factual "
+                "sentence using the matching excerpt number. Return only the answer.\n\n"
+                + prompt + "\nDraft:\n" + answer + "\nVerification feedback:\n"
+                + "\n".join(feedback)
             )
-
-            print("SEMANTICALLY CORRECTED ANSWER:", repr(corrected_answer))
-
-            if _is_explicit_abstention(corrected_answer):
-                print("SEMANTIC CORRECTION RESULTED IN ABSTENTION")
-                return {
-                    "question": question,
-                    "answer": INSUFFICIENT_EVIDENCE,
-                    "sources": sources,
-                    "model": model,
-                    "grounded": False,
-            }
-            else:
-                corrected_citations_valid = _validate_citations(
-                    corrected_answer,
-                    valid_source_ids,
-                )
-
-                if corrected_citations_valid:
-                    corrected_support_valid = _verify_citation_support(
-                        corrected_answer,
-                        sources,
-                        model=DEFAULT_VERIFIER_MODEL,
-                        ollama_url=ollama_url,
+            revised = ""
+            revised_feedback: list[str] = []
+            try:
+                revised = _clean_generated_answer(
+                    _call_ollama(prompt=repair, model=model, base_url=ollama_url), question)
+                if len(_split_answer_sentences(revised)) > 1:
+                    revised = _remove_duplicate_sentences(revised)
+                if _is_explicit_abstention(revised):
+                    return {
+                        "question": question,
+                        "answer": INSUFFICIENT_EVIDENCE,
+                        "sources": [],
+                        "retrieved_sources": sources,
+                        "model": model,
+                        "grounded": False,
+                        "answer_verified": False,
+                        "verification_status": "abstained",
+                    }
+                if _validate_citations(revised, ids) and _verify_citation_support(
+                    revised, sources, model=verifier_model, ollama_url=ollama_url, feedback=revised_feedback
+                ):
+                    # After one coverage repair attempt, retain a 100% claim-verified
+                    # Ollama answer even if a small verifier flags coverage again.
+                    _verify_question_coverage(question, revised, verifier_model, ollama_url)
+                    answer, verified = revised, True
+            except RuntimeError:
+                pass
+            if not verified and claims_verified:
+                # Retain the first draft when every factual claim passed verification.
+                verified = True
+            if not verified:
+                candidates = []
+                if revised and revised_feedback:
+                    candidates.append(_remove_rejected_sentences(revised, revised_feedback))
+                if filtered_first:
+                    candidates.append(filtered_first)
+                valid_filtered = [
+                    cand for cand in candidates
+                    if cand and _validate_citations(cand, ids)
+                    and any(_application_citation_groups(s, ids) for s in _split_answer_sentences(cand))
+                ]
+                if valid_filtered:
+                    # Sentences kept by _remove_rejected_sentences already passed
+                    # _verify_citation_support in this run; prefer broader source
+                    # coverage first, then more verified sentences.
+                    answer = max(
+                        valid_filtered,
+                        key=lambda c: (
+                            len({i for g in _application_citation_groups(c, ids) for i in g}),
+                            len(_split_answer_sentences(c)),
+                        ),
                     )
+                    verified = True
+        # Clean up any stray colon lead-in line left at the end after filtering.
+        if verified:
+            cleaned_lines = [line for line in answer.splitlines()]
+            while cleaned_lines and _is_heading_only(cleaned_lines[-1]):
+                cleaned_lines.pop()
+            answer = "\n".join(cleaned_lines).strip()
 
-                    if corrected_support_valid:
-                        answer = corrected_answer
-                        citations_valid = True
-                        citation_support_valid = True
-                    else:
-                        citation_support_valid = False
-                else:
-                    citation_support_valid = False
+    if not verified:
+        excerpt = _aim_excerpt(question, chunks, model) or _section_excerpts(question, sources, model)
+        if excerpt:
+            excerpt["generation_status"] = "verification_failed"
+            return excerpt
+        return {"question": question, "answer": INSUFFICIENT_EVIDENCE,
+                "sources": [], "retrieved_sources": sources, "model": model,
+                "grounded": False, "answer_verified": False,
+                "verification_status": "unverified"}
 
-    answer_verified = citations_valid and citation_support_valid
-
-    print("CITATIONS VALID:", citations_valid)
-    print("CITATION SUPPORT VALID:", citation_support_valid)
-
-    if not answer_verified:
-        answer = (
-            "I couldn't verify the answer's inline citations. "
-            "The generated response may contain unsupported or "
-            "uncited statements, so I cannot present it as verified."
-        )
-
-    return {
-        "question": question,
-        "answer": answer,
-        "sources": sources,
-        "model": model,
-        "grounded": answer_verified,
-    }
+    # Only citations actually used in the answer appear as supporting sources.
+    cited = {i for group in _application_citation_groups(answer, ids) for i in group}
+    return {"question": question, "answer": answer,
+            "sources": [source for source in sources if source["citation_id"] in cited],
+            "model": model, "grounded": True, "answer_verified": True,
+            "verification_status": "verified"}

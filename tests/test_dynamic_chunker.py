@@ -176,3 +176,36 @@ def test_long_section_applies_overlap_between_adjacent_chunks():
             f"chunks {previous['chunk_index']} and {current['chunk_index']}, "
             f"but found {overlap}."
         )
+
+def test_explicit_chunk_boundary_prevents_record_merging():
+    records = [
+        make_record(
+            "This paragraph explains the introduction.",
+            heading="Demonstrations",
+        ),
+        make_record(
+            "Instruction What is the capital of France? "
+            "Need retrieval? Yes. This is only a demonstration.",
+            heading="Demonstrations",
+        ),
+        make_record(
+            "Instruction Explain cellular respiration. "
+            "Need retrieval? Yes. This is another demonstration.",
+            heading="Demonstrations",
+        ),
+    ]
+
+    records[1]["metadata"] = {
+        "chunk_boundary_before": True
+    }
+    records[2]["metadata"] = {
+        "chunk_boundary_before": True
+    }
+
+    chunks = DynamicChunker().chunk_records(records)
+
+    assert len(chunks) == 3
+
+    assert "introduction" in chunks[0]["text"].lower()
+    assert "capital of france" in chunks[1]["text"].lower()
+    assert "cellular respiration" in chunks[2]["text"].lower()

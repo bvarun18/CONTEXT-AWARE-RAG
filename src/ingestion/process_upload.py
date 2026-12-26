@@ -16,6 +16,7 @@ SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".html", ".htm", ".txt"}
 def process_uploaded_document(
     file_path: str | Path,
     output_dir: str | Path,
+    original_file_name: str | None = None,
 ) -> dict[str, Any]:
     """Extract, dynamically chunk, and index a single uploaded document."""
     source = Path(file_path).resolve()
@@ -36,6 +37,16 @@ def process_uploaded_document(
         raise ValueError(
             "No text could be extracted from this document."
         )
+
+    file_name = original_file_name or source.name
+    for record in records:
+        record["file_name"] = file_name
+
+    # Use the unique upload directory name as the document ID.
+    document_id = destination.parent.name
+
+    for record in records:
+        record["document_id"] = document_id
 
     # Apply the existing structure-aware dynamic chunker.
     chunks = DynamicChunker().chunk_records(records)
@@ -60,7 +71,7 @@ def process_uploaded_document(
 
     return {
         "document_id": records[0]["document_id"],
-        "file_name": source.name,
+        "file_name": file_name,
         "file_type": records[0]["file_type"],
         "chunks_created": len(chunks),
         "chunks_indexed": indexed_count,

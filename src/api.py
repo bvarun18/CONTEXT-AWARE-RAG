@@ -1,14 +1,18 @@
-﻿"""FastAPI interface for the Context-Aware RAG system."""
+"""FastAPI interface for the Context-Aware RAG system."""
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 from fastapi.middleware.cors import CORSMiddleware
 from src.generation import generate_answer
+from src.retrieval import retrieve_from_collection
+from src.retrieval.query_analyzer import analyze_query, normalize_query_text
+from src.retrieval.evidence_selection import question_facets, select_passages
 from src.ingestion.document_registry import (
     list_documents,
     register_document,
 )
 
+import re
 import uuid
 from pathlib import Path
 
@@ -24,9 +28,9 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
     allow_credentials=False,
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "PUT", "DELETE"],
     allow_headers=["Content-Type"],
 )
 
@@ -42,25 +46,284 @@ class AskRequest(BaseModel):
         description="Question to answer using the indexed documents.",
     )
     top_k: int = Field(default=3, ge=1, le=10)
+    selected_upload_ids: list[str] | None = None
+    conversation_history: list[dict[str, str]] = Field(default_factory=list)
+    detailed_sources: bool = False
 
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "service": "context-aware-rag"}
+    return {"status": "ok", "service": "context-aware-rag", "pipeline_version": "evidence-v5"}
+
+
+def _build_retrieval_trace(
+    query_analysis: dict,
+    facets: list[str],
+    documents_searched: int,
+    candidate_k: int,
+    total_candidates: int,
+    selected_chunks: list[dict],
+    response: dict,
+    retrieval_ms: float,
+    total_ms: float,
+) -> dict:
+    """Summarize each stage of retrieval, ranking, generation, and verification."""
+    cited_ids = {
+        source.get("chunk_id")
+        for source in (response.get("sources") or [])
+        if source.get("chunk_id")
+    }
+    cited_indices = {
+        source.get("citation_id")
+        for source in (response.get("sources") or [])
+        if source.get("citation_id") is not None
+    }
+    passages = []
+    for index, chunk in enumerate(selected_chunks, start=1):
+        page_numbers = chunk.get("page_numbers") or []
+        if not page_numbers and chunk.get("page_number") is not None:
+            page_numbers = [chunk["page_number"]]
+        raw_heading = chunk.get("section_heading")
+        clean_heading = (
+            " ".join(unicodedata.normalize("NFKC", str(raw_heading)).split())
+            if raw_heading
+            else None
+        )
+        entry = {
+            "citation_id": index,
+            "file_name": chunk.get("file_name") or "Unknown source",
+            "section_heading": clean_heading,
+            "page_number": page_numbers[0] if page_numbers else None,
+            "methods": chunk.get("retrieval_methods") or ["dense"],
+            "used_in_answer": (
+                (chunk.get("chunk_id") in cited_ids)
+                if cited_ids
+                else (index in cited_indices)
+            ),
+        }
+        for key in ("cross_encoder_score", "rerank_score", "faiss_score", "bm25_score"):
+            val = chunk.get(key)
+            if isinstance(val, (int, float)) and not isinstance(val, bool):
+                entry[key] = round(float(val), 4)
+        passages.append(entry)
+
+    generation_ms = max(0.0, total_ms - retrieval_ms)
+    return {
+        "intent": query_analysis.get("intent", "general"),
+        "key_concepts": query_analysis.get("key_concepts", []),
+        "information_requirements": query_analysis.get("information_requirements", []),
+        "facets": facets,
+        "documents_searched": documents_searched,
+        "candidate_k": candidate_k,
+        "total_candidates_retrieved": total_candidates,
+        "selected_count": len(selected_chunks),
+        "retrieval_mode": "Hybrid (FAISS + BM25) · Cross-Encoder Rerank",
+        "verification_status": response.get("verification_status")
+        or ("verified" if response.get("answer_verified") else "unverified"),
+        "timings": {
+            "retrieval_ms": round(retrieval_ms, 1),
+            "generation_ms": round(generation_ms, 1),
+            "total_ms": round(total_ms, 1),
+        },
+        "passages": passages,
+    }
+
+
+
+def _resolve_followup_question(
+    question: str,
+    conversation_history: list[dict[str, str]],
+) -> tuple[str, str]:
+    """Resolve explicit follow-up references against the previous user turn.
+
+    Returns ``(retrieval_question, generation_question)`` so retrieval searches
+    the clean prior question without wrapper words interfering with facet splits.
+    """
+    if not conversation_history:
+        return question, question
+    cleaned = question.strip()
+    is_followup = bool(
+        re.search(
+            r"\b(?:above|previous|last|prior|earlier)\s+(?:question|query|answer|response|one)\b"
+            r"|^\s*(?:please\s+)?(?:explain|clarify|elaborate|give\s+(?:a\s+)?(?:clear|better|more|detailed)\s+explanation)\s*"
+            r"(?:more|further|again|in\s+detail|for\s+(?:that|it|this|above)|about\s+(?:that|it|this))?[.?!'\s]*$",
+            cleaned,
+            re.I,
+        )
+    )
+    if not is_followup:
+        return question, question
+    for message in reversed(conversation_history):
+        if message.get("role") == "user":
+            prev = str(message.get("content") or "").strip()
+            if prev and prev.casefold() != cleaned.casefold():
+                return prev, f"Provide a clear, detailed explanation for: {prev}"
+    return question, question
+
+
+_GENERIC_COMPARISON_WORDS = {
+    "compare", "comparison", "difference", "differences", "between",
+    "distinguish", "versus", "vs", "what", "whats", "what's", "are", "is",
+    "the", "these", "those", "this", "selected", "both", "all", "two",
+    "project", "projects", "paper", "papers", "document", "documents",
+    "doc", "docs", "file", "files", "model", "models", "system", "systems",
+    "approach", "approaches", "and", "or", "of", "in", "their", "main", "key",
+}
+
+
+def _is_generic_comparison(query: str) -> bool:
+    tokens = set(re.findall(r"[a-z0-9]+", query.casefold()))
+    return not (tokens - _GENERIC_COMPARISON_WORDS)
 
 
 @app.post("/ask")
 def ask(request: AskRequest):
+    import time
+
+    total_start = time.perf_counter()
     try:
-        result = generate_answer(
+        # Step 1: Resolve follow-up references and normalize common typos.
+        retrieval_question, generation_question = _resolve_followup_question(
             request.question,
-            top_k=request.top_k,
+            request.conversation_history,
         )
-        return result
+        normalized_question = normalize_query_text(retrieval_question)
+        normalized_generation_question = normalize_query_text(generation_question)
+        query_analysis = analyze_query(normalized_question)
+        query_analysis["original_query"] = request.question.strip()
+        intent = query_analysis["intent"]
+
+        # Step 2: Adjust retrieval depth based on query intent.
+        candidate_k = (
+            40 if intent in {"comparison", "procedure"}
+            else 35 if intent in {"summary", "list"}
+            else 30
+        )
+
+        documents = list_documents()
+        if request.selected_upload_ids is not None:
+            ids = set(request.selected_upload_ids)
+            known = {doc["upload_id"] for doc in documents}
+            if not ids or not ids <= known:
+                raise HTTPException(status_code=404, detail="Selected documents were not found.")
+            documents = [doc for doc in documents if doc["upload_id"] in ids]
+
+        if not documents:
+            response = generate_answer(
+                normalized_generation_question,
+                top_k=request.top_k,
+                information_requirements=query_analysis["information_requirements"],
+            )
+            response["retrieval_trace"] = _build_retrieval_trace(
+                query_analysis=query_analysis,
+                facets=[normalized_question.strip()],
+                documents_searched=0,
+                candidate_k=candidate_k,
+                total_candidates=0,
+                selected_chunks=[],
+                response=response,
+                retrieval_ms=0.0,
+                total_ms=(time.perf_counter() - total_start) * 1000,
+            )
+            return response
+
+        # Retrieve independently for each explicit part of the question,
+        # or per document for multi-document comparisons so smaller papers
+        # are never crowded out by larger ones.
+        retrieval_start = time.perf_counter()
+        facets = question_facets(normalized_question)
+        pools = []
+        total_candidates = 0
+        per_doc_comparison = (
+            intent == "comparison" and len(documents) > 1 and len(facets) == 1
+        )
+        pool_final_k = max(24, request.top_k * 4)
+
+        if per_doc_comparison:
+            base_query = facets[0]
+            if _is_generic_comparison(base_query):
+                search_query = "abstract overview introduction proposed method framework"
+            else:
+                search_query = f"{base_query} abstract overview method"
+            per_doc_k = max(12, request.top_k * 3)
+            for doc in documents:
+                doc_pool = retrieve_from_collection(
+                    query=search_query,
+                    documents=[doc],
+                    candidate_k=candidate_k,
+                    final_k=per_doc_k,
+                    expand_context=False,
+                    hybrid_search=True,
+                    use_cross_encoder=True,
+                    exclude_instruction_examples=True,
+                )
+                total_candidates += len(doc_pool)
+                pools.append(doc_pool)
+        else:
+            for facet in facets:
+                query = facet
+                if any(
+                    term in facet.lower()
+                    for term in (
+                        "aim", "objective", "purpose", "goal", "about",
+                        "describe", "describes", "summary", "summarize", "overview",
+                        "why", "needed", "motivation",
+                    )
+                ):
+                    query += " abstract objectives introduction"
+                pool = retrieve_from_collection(
+                    query=query, documents=documents, candidate_k=candidate_k,
+                    final_k=pool_final_k, expand_context=False,
+                    hybrid_search=True, use_cross_encoder=True,
+                    exclude_instruction_examples=True,
+                )
+                total_candidates += len(pool)
+                pools.append(pool)
+
+        chunks = select_passages(
+            facets,
+            pools,
+            request.top_k,
+            balance_documents=(intent == "comparison" and len(documents) > 1),
+        )
+        retrieval_ms = (time.perf_counter() - retrieval_start) * 1000
+
+        # Step 4: Generate the grounded answer.
+        settings = read_workspace_settings()
+        response = generate_answer(
+            normalized_generation_question,
+            top_k=request.top_k,
+            model=settings["answer_model"],
+            verifier_model=settings["verifier_model"],
+            retrieved_chunks=chunks,
+            information_requirements=query_analysis["information_requirements"],
+        )
+        total_ms = (time.perf_counter() - total_start) * 1000
+        response["retrieval_trace"] = _build_retrieval_trace(
+            query_analysis=query_analysis,
+            facets=facets,
+            documents_searched=len(documents),
+            candidate_k=candidate_k,
+            total_candidates=total_candidates,
+            selected_chunks=chunks,
+            response=response,
+            retrieval_ms=retrieval_ms,
+            total_ms=total_ms,
+        )
+        return response
+
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=400,
+            detail=str(exc),
+        ) from exc
+
     except (RuntimeError, FileNotFoundError) as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=503,
+            detail=str(exc),
+        ) from exc
+
 
 
 @app.post("/upload")
@@ -107,16 +370,20 @@ async def upload_document(file: UploadFile = File(...)):
         result = process_uploaded_document(
             file_path=saved_path,
             output_dir=upload_dir / "index",
+            original_file_name=original_name,
         )
         result["upload_id"] = upload_id
         register_document(upload_id, result)
         return result
 
     except HTTPException:
+        shutil.rmtree(upload_dir, ignore_errors=True)
         raise
     except (ValueError, FileNotFoundError) as exc:
+        shutil.rmtree(upload_dir, ignore_errors=True)
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
+        shutil.rmtree(upload_dir, ignore_errors=True)
         raise HTTPException(
             status_code=500,
             detail="The uploaded document could not be processed.",
@@ -128,7 +395,7 @@ async def upload_document(file: UploadFile = File(...)):
 def get_documents():
     """Return all successfully uploaded research papers."""
     try:
-        documents = list_documents()
+        documents = [{**doc, "status": doc.get("status", "indexed")} for doc in list_documents()]
         return {
             "total_documents": len(documents),
             "documents": documents,
@@ -166,11 +433,16 @@ def ask_uploaded_document(
         )
 
     try:
+        query_analysis = analyze_query(request.question)
+        settings = read_workspace_settings()
         return generate_answer(
             request.question,
             top_k=request.top_k,
+            model=settings["answer_model"],
+            verifier_model=settings["verifier_model"],
             index_path=str(index_path),
             metadata_path=str(metadata_path),
+            information_requirements=query_analysis["information_requirements"],
         )
     except ValueError as exc:
         raise HTTPException(
@@ -182,3 +454,113 @@ def ask_uploaded_document(
             status_code=503,
             detail=str(exc),
         ) from exc
+
+
+# Workspace endpoints used by the chat interface.
+import json
+import shutil
+import unicodedata
+import urllib.request
+import urllib.error
+from fastapi.responses import FileResponse
+from src.ingestion import document_registry
+
+SETTINGS_FILE = Path("data/workspace_settings.json")
+
+def read_workspace_settings():
+    defaults = {
+        "answer_model": "llama3.2:3b",
+        "verifier_model": "llama3.2:3b",
+        "top_k": 3,
+        "chunking": {"target_words": 180, "min_words": 60,
+                     "max_words": 260, "overlap_words": 30},
+    }
+    if SETTINGS_FILE.is_file():
+        try:
+            loaded = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                defaults.update(loaded)
+        except (OSError, json.JSONDecodeError):
+            pass
+    return defaults
+
+@app.get("/settings")
+def get_settings():
+    return read_workspace_settings()
+
+@app.put("/settings")
+def put_settings(settings: dict):
+    current = read_workspace_settings()
+    for key in ("answer_model", "verifier_model"):
+        if key in settings:
+            if not isinstance(settings[key], str) or not settings[key].strip():
+                raise HTTPException(422, detail="Model names must be nonempty.")
+            current[key] = settings[key].strip()
+    if "top_k" in settings:
+        if not isinstance(settings["top_k"], int) or not 1 <= settings["top_k"] <= 10:
+            raise HTTPException(422, detail="Sources must be between 1 and 10.")
+        current["top_k"] = settings["top_k"]
+    # Chunk settings describe the current index configuration.
+    SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    SETTINGS_FILE.write_text(json.dumps(current, indent=2), encoding="utf-8")
+    return current
+
+@app.get("/models")
+def models():
+    settings = read_workspace_settings()
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:11434/api/tags", timeout=5) as response:
+            names = [item["name"] for item in json.load(response).get("models", [])]
+    except (OSError, urllib.error.URLError):
+        names = []
+    return {"models": names, "answer_model": settings["answer_model"],
+            "verifier_model": settings["verifier_model"]}
+
+def find_upload(upload_id):
+    if len(upload_id) != 32 or any(c not in "0123456789abcdef" for c in upload_id):
+        raise HTTPException(400, detail="Invalid upload ID.")
+    doc = next((d for d in list_documents() if d["upload_id"] == upload_id), None)
+    if doc is None:
+        raise HTTPException(404, detail="Document not found.")
+    return doc
+
+@app.get("/documents/{upload_id}")
+def document_details(upload_id: str):
+    return {"document": {**find_upload(upload_id), "status": "indexed"}}
+
+@app.get("/documents/{upload_id}/file")
+def document_file(upload_id: str):
+    doc = find_upload(upload_id)
+    directory = (UPLOAD_ROOT / upload_id).resolve()
+    if directory.parent != UPLOAD_ROOT.resolve():
+        raise HTTPException(400, detail="Invalid document directory.")
+    files = [f for f in directory.glob("document.*") if f.is_file() and f.resolve().parent == directory]
+    if not files:
+        raise HTTPException(404, detail="Original file unavailable.")
+    return FileResponse(files[0], filename=doc["file_name"], content_disposition_type="inline")
+
+def remove_upload(upload_id):
+    doc = find_upload(upload_id)
+    directory = (UPLOAD_ROOT / upload_id).resolve()
+    if directory.parent != UPLOAD_ROOT.resolve() or (UPLOAD_ROOT / upload_id).is_symlink():
+        raise HTTPException(400, detail="Invalid document directory.")
+    if directory.exists():
+        shutil.rmtree(directory)
+    remaining = [d for d in list_documents() if d["upload_id"] != upload_id]
+    registry = document_registry.REGISTRY_PATH
+    temp = registry.with_suffix(".tmp")
+    temp.write_text(json.dumps(remaining, indent=2), encoding="utf-8")
+    temp.replace(registry)
+    return doc
+
+@app.delete("/documents/{upload_id}")
+def delete_document(upload_id: str):
+    doc = remove_upload(upload_id)
+    return {"deleted": True, "upload_id": upload_id, "file_name": doc["file_name"]}
+
+@app.delete("/documents")
+def clear_documents():
+    ids = [doc["upload_id"] for doc in list_documents()]
+    for upload_id in ids:
+        remove_upload(upload_id)
+    return {"deleted_count": len(ids)}

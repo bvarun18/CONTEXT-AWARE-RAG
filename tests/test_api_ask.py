@@ -1,0 +1,124 @@
+
+def test_workspace_selection_is_respected(monkeypatch):
+    import src.api as api
+
+    docs = [{"upload_id": "a" * 32}, {"upload_id": "b" * 32}]
+    monkeypatch.setattr(api, "list_documents", lambda: docs)
+    captured = {}
+    def retrieve(**kwargs):
+        captured["documents"] = kwargs["documents"]
+        return []
+    monkeypatch.setattr(api, "retrieve_from_collection", retrieve)
+    monkeypatch.setattr(api, "generate_answer", lambda question, **kwargs: {"answer": "test"})
+    api.ask(api.AskRequest(question="What is the aim?", selected_upload_ids=["a" * 32]))
+    assert captured["documents"] == docs[:1]
+
+
+def test_unknown_workspace_selection_is_rejected(monkeypatch):
+    import src.api as api
+    from fastapi import HTTPException
+    import pytest
+
+    monkeypatch.setattr(api, "list_documents", lambda: [])
+    with pytest.raises(HTTPException) as exc:
+        api.ask(api.AskRequest(question="What is the aim?", selected_upload_ids=["a" * 32]))
+    assert exc.value.status_code == 404
+
+
+def test_ask_returns_retrieval_trace(monkeypatch):
+    import src.api as api
+
+    docs = [{"upload_id": "a" * 32}]
+    monkeypatch.setattr(api, "list_documents", lambda: docs)
+    monkeypatch.setattr(
+        api,
+        "retrieve_from_collection",
+        lambda **kwargs: [
+            {
+                "chunk_id": "c1",
+                "file_name": "paper.pdf",
+                "section_heading": "ABSTRACT",
+                "page_numbers": [1],
+                "retrieval_methods": ["dense", "bm25"],
+                "cross_encoder_score": 3.5,
+                "text": "This paper improves retrieval quality.",
+            }
+        ],
+    )
+    monkeypatch.setattr(
+        api,
+        "generate_answer",
+        lambda question, **kwargs: {
+            "answer": "It improves retrieval quality [1].",
+            "sources": [{"citation_id": 1, "chunk_id": "c1"}],
+            "grounded": True,
+            "answer_verified": True,
+            "verification_status": "verified",
+        },
+    )
+    response = api.ask(api.AskRequest(question="What is the aim of the paper?"))
+    trace = response["retrieval_trace"]
+    assert trace["intent"] == "summary"
+    assert trace["documents_searched"] == 1
+    assert trace["selected_count"] == 1
+    assert trace["verification_status"] == "verified"
+    assert trace["passages"][0]["used_in_answer"] is True
+    assert trace["passages"][0]["methods"] == ["dense", "bm25"]
+    assert trace["timings"]["total_ms"] >= 0
+
+
+def test_followup_question_uses_conversation_history(monkeypatch):
+    import src.api as api
+
+    docs = [{"upload_id": "a" * 32}]
+    monkeypatch.setattr(api, "list_documents", lambda: docs)
+    captured = {}
+
+    def fake_retrieve(**kwargs):
+        captured["query"] = kwargs["query"]
+        return []
+
+    monkeypatch.setattr(api, "retrieve_from_collection", fake_retrieve)
+    monkeypatch.setattr(api, "generate_answer", lambda question, **kwargs: {"answer": "ok"})
+    api.ask(api.AskRequest(
+        question="I need clear explanation for above question'",
+        conversation_history=[
+            {"role": "user", "content": "What technologies and methods are used in the proposed system?"},
+            {"role": "assistant", "content": "Some answer"},
+        ],
+    ))
+    assert captured["query"] == "What technologies and methods are used in the proposed system"
+
+
+def test_generic_comparison_retrieves_per_document(monkeypatch):
+    import src.api as api
+
+    docs = [{"upload_id": "a" * 32}, {"upload_id": "b" * 32}]
+    monkeypatch.setattr(api, "list_documents", lambda: docs)
+    calls = []
+
+    def fake_retrieve(**kwargs):
+        calls.append((kwargs["documents"][0]["upload_id"], kwargs["query"]))
+        doc_id = kwargs["documents"][0]["upload_id"]
+        return [{"chunk_id": f"{doc_id}-1", "upload_id": doc_id, "section_heading": "Abstract", "text": "Summary"}]
+
+    monkeypatch.setattr(api, "retrieve_from_collection", fake_retrieve)
+    monkeypatch.setattr(api, "generate_answer", lambda question, **kwargs: {"answer": "ok"})
+    api.ask(api.AskRequest(
+        question="what's difference between these selected projects",
+        selected_upload_ids=["a" * 32, "b" * 32],
+        top_k=3,
+    ))
+    assert [c[0] for c in calls] == ["a" * 32, "b" * 32]
+    assert all("abstract" in c[1].lower() for c in calls)
+
+
+def test_typo_queries_detect_methodology_intent():
+    from src.retrieval.query_analyzer import analyze_query
+
+    q1 = analyze_query("i need clear explanation about the methodolgies used in this model")
+    q2 = analyze_query("how hybrid retrival helps to overcome the existing problem in traditional model")
+    assert q1["intent"] == "methodology"
+    assert q2["intent"] == "methodology"
+    assert "methodologies" in q1["key_concepts"]
+    assert "retrieval" in q2["key_concepts"]
