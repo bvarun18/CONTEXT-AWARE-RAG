@@ -976,3 +976,35 @@ def test_verifier_warns_against_cross_file_over_citation():
 
     assert ok is False
     assert "multiple different files are cited together" in captured[0]
+
+
+def test_partial_verification_reports_fallback_files():
+    chunks = [
+        {"file_name": "a.pdf", "section_heading": "Abstract", "text": "System A introduces dynamic chunking."},
+        {"file_name": "b.pdf", "section_heading": "Abstract", "text": "System B evaluates RAG pipelines."},
+        {"file_name": "c.pdf", "section_heading": "Abstract", "text": "System C trains reflection tokens."},
+    ]
+
+    def fake_ollama(prompt, **kwargs):
+        if "ONLY b.pdf" in prompt:
+            return "- System B invents unverified metrics [2]."
+        if "Check whether the cited text supports" in prompt:
+            if "b.pdf" in prompt or "unverified" in prompt:
+                return "Not supported.\n\nVERDICT: UNSUPPORTED"
+            return "Faithful.\n\nVERDICT: SUPPORTED"
+        if "ONLY a.pdf" in prompt:
+            return "- System A introduces dynamic chunking [1]."
+        if "ONLY c.pdf" in prompt:
+            return "- System C trains reflection tokens [3]."
+        return "- System B invents unverified metrics [2]."
+
+    with patch("src.generation.answer_generator._call_ollama", side_effect=fake_ollama):
+        result = generate_answer(
+            "Give the aims of all projects",
+            top_k=3,
+            retrieved_chunks=chunks,
+        )
+
+    assert result["generation_status"] == "partial_verification"
+    assert result["fallback_files"] == ["b.pdf"]
+    assert "System B evaluates RAG pipelines." in result["answer"]

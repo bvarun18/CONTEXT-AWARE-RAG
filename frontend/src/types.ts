@@ -70,6 +70,7 @@ export interface AskResponse {
   generation_status?: string
   answer_method?: string
   verification_status?: string
+  fallback_files?: string[]
   unanswered_parts?: string[]
   retrieved_sources?: Source[]
   answer_verified: boolean

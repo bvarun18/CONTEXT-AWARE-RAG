@@ -86,14 +86,15 @@ function InlineRichText({
   sources: Source[]
   onSource: (source: Source) => void
 }) {
-  // Split inline citations and **bold** spans cleanly.
-  const tokens = text.split(/(\[\d+(?:\s*,\s*\d+)*\]|\*\*[^*]+\*\*)/g)
+  // Split inline citations (with any trailing punctuation) and **bold** spans cleanly.
+  const tokens = text.split(/(\[\d+(?:\s*,\s*\d+)*\][.,;:!?]?|\*\*[^*]+\*\*)/g)
   return (
     <>
       {tokens.map((token, index) => {
-        const citeMatch = token.match(/^\[(\d+(?:\s*,\s*\d+)*)\]$/)
+        const citeMatch = token.match(/^\[(\d+(?:\s*,\s*\d+)*)\]([.,;:!?]?)$/)
         if (citeMatch) {
-          return citeMatch[1].split(',').map((value) => {
+          const trailingPunct = citeMatch[2]
+          const buttons = citeMatch[1].split(',').map((value) => {
             const citation = Number(value.trim())
             const source = sources.find((item) => item.citation_id === citation)
             return source ? (
@@ -111,6 +112,14 @@ function InlineRichText({
               `[${citation}]`
             )
           })
+          return trailingPunct ? (
+            <span key={index} style={{ whiteSpace: 'nowrap' }}>
+              {buttons}
+              {trailingPunct}
+            </span>
+          ) : (
+            buttons
+          )
         }
         const boldMatch = token.match(/^\*\*([^*]+)\*\*$/)
         if (boldMatch) {
@@ -172,6 +181,13 @@ function CitationAnswer({
 }
 
 function StatusBadge({ result }: { result: NonNullable<ChatMessage['result']> }) {
+  if (result.generation_status === 'partial_verification') {
+    return (
+      <span className="status-badge badge-excerpt">
+        <ShieldCheckIcon size={12} /> Verified + Excerpt
+      </span>
+    )
+  }
   if (result.answer_method === 'source_excerpt') {
     return <span className="status-badge badge-excerpt">Document Excerpt</span>
   }
@@ -894,7 +910,11 @@ function App() {
                             ? 'Local LLM is unavailable — showing verified excerpts directly from your document.'
                             : message.result.generation_status === 'verification_failed'
                               ? 'Generated draft could not pass claim verification — showing exact document excerpts instead.'
-                              : 'Verification service was unavailable — showing direct document excerpts.'}
+                              : message.result.generation_status === 'partial_verification'
+                                ? message.result.fallback_files?.length
+                                  ? `Verified per document — direct excerpt(s) used for ${message.result.fallback_files.join(', ')}.`
+                                  : 'Verified per document — direct excerpt(s) used where a summary could not pass claim verification.'
+                                : 'Verification service was unavailable — showing direct document excerpts.'}
                         </span>
                       </div>
                     )}

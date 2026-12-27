@@ -675,6 +675,12 @@ def _clean_excerpt_sentences(text: str, max_source_id: int) -> list[str]:
         for part in re.split(r"(?<=[.!?])\s+|(?<=[.!?])(?=[A-Z])", cleaned)
         if 6 <= len(part.split()) <= 90
     ]
+    if not raw_sentences and cleaned:
+        raw_sentences = [
+            part.strip()
+            for part in re.split(r"(?<=[.!?])\s+|(?<=[.!?])(?=[A-Z])", cleaned)
+            if 3 <= len(part.split()) <= 120
+        ] or [cleaned]
     complete = []
     for sent in raw_sentences:
         # Skip truncated chunk-boundary fragments starting with lowercase/punctuation.
@@ -908,6 +914,7 @@ def _generate_multi_doc_comparison(
         "answer_method": "source_excerpt",
         "verification_status": "source_excerpt",
         "generation_status": "partial_verification",
+        "fallback_files": fallback_files,
     }
 
 
