@@ -244,3 +244,33 @@ def test_related_work_is_penalized_for_methods_queries():
         1,
     )
     assert [c["chunk_id"] for c in selected_methods] == ["ov"]
+
+
+def test_is_document_level_query_distinguishes_files_from_concepts():
+    from src.retrieval.evidence_selection import is_document_level_query
+
+    assert is_document_level_query("Compare the methodologies of all uploaded research papers.") is True
+    assert is_document_level_query("what's difference between these selected projects") is True
+    assert is_document_level_query("Give the aims of the all projects") is True
+    assert is_document_level_query("compare both documents") is True
+    assert is_document_level_query("What is the difference between dense retrieval, BM25 and hybrid retrieval?") is False
+    assert is_document_level_query("Compare RAG-Sequence and RAG-Token") is False
+
+
+def test_concept_comparison_prefers_matching_terms_over_abstract_heading():
+    intro = {
+        "chunk_id": "intro",
+        "section_heading": "INTRODUCTION",
+        "text": "RAG combines information retrieval with language model generation.",
+    }
+    methodology = {
+        "chunk_id": "meth",
+        "section_heading": "METHODOLOGY",
+        "text": "Dense retrieval uses embeddings while BM25 provides lexical retrieval in hybrid retrieval.",
+    }
+    selected = select_passages(
+        ["What is the difference between dense retrieval, BM25 and hybrid retrieval?"],
+        [[intro, methodology]],
+        1,
+    )
+    assert [c["chunk_id"] for c in selected] == ["meth"]

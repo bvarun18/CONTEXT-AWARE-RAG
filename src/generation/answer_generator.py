@@ -641,10 +641,10 @@ def _missing_comparison_documents(
     sources: list[dict],
     valid_source_ids: set[int],
 ) -> list[str]:
-    """Return file names omitted from a multi-document comparison answer."""
-    from src.retrieval.evidence_selection import evidence_intent
+    """Return file names omitted from an explicit document-level comparison answer."""
+    from src.retrieval.evidence_selection import evidence_intent, is_document_level_query
 
-    if evidence_intent(question) != "comparison":
+    if evidence_intent(question) != "comparison" or not is_document_level_query(question):
         return []
     files_by_id = {
         source["citation_id"]: (source.get("file_name") or "").strip()
@@ -939,7 +939,7 @@ def _build_prompt(
         items = "\n".join(f"- {item}" for item in information_requirements)
         requirements_block = f"\nCover these details when supported by the excerpts:\n{items}\n"
 
-    from src.retrieval.evidence_selection import evidence_intent, question_facets
+    from src.retrieval.evidence_selection import evidence_intent, is_document_level_query, question_facets
     facets = question_facets(question)
     distinct_files = {
         (chunk.get("file_name") or "").strip()
@@ -961,7 +961,7 @@ def _build_prompt(
             f"{fname} ({', '.join(cids)})"
             for fname, cids in sorted(ids_by_file.items())
         )
-        if evidence_intent(question) == "comparison":
+        if evidence_intent(question) == "comparison" and is_document_level_query(question):
             extra_rules.append(
                 f"You MUST cover EVERY compared document separately: {file_list}. "
                 "For each document, briefly state its purpose/goal, model/architecture, "
@@ -973,8 +973,9 @@ def _build_prompt(
             )
         else:
             extra_rules.append(
-                f"Explicitly name each document's file name ({file_list}) and NEVER attribute features "
-                "or terms from one document to a different document. Do NOT write vague labels like 'the other project'."
+                f"Explicitly name each document's file name ({file_list}) when attributing a paper-specific claim, "
+                "and NEVER attribute features or terms from one document to a different document. "
+                "Prefer putting each item or concept in its own bullet citing the single best matching excerpt."
             )
     extra_rules_text = "".join(
         f"{idx}. {rule}\n" for idx, rule in enumerate(extra_rules, start=8)
@@ -1294,21 +1295,13 @@ def generate_answer(
                 "sources": [], "model": model, "grounded": False,
                 "answer_verified": False, "verification_status": "no_evidence"}
     sources = [_build_source(chunk, i) for i, chunk in enumerate(chunks, 1)]
-    from src.retrieval.evidence_selection import evidence_intent
+    from src.retrieval.evidence_selection import is_document_level_query
     distinct_files = {
         (src.get("file_name") or "").strip()
         for src in sources
         if (src.get("file_name") or "").strip()
     }
-    is_all_docs = bool(
-        re.search(
-            r"\b(?:all|every|each)\b(?:\s+(?:of|the|these|those|uploaded|selected|given|available|research)){0,4}\s+"
-            r"(?:papers?|documents?|docs?|files?|projects?|studies|reports?|articles?)\b",
-            question,
-            re.I,
-        )
-    )
-    if len(distinct_files) >= 3 and (evidence_intent(question) == "comparison" or is_all_docs):
+    if len(distinct_files) >= 3 and is_document_level_query(question):
         return _generate_multi_doc_comparison(
             question=question,
             sources=sources,

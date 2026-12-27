@@ -45,9 +45,8 @@ INTENT_REQUIREMENTS = {
         "future work where available",
     ],
     "comparison": [
-        "working principles of the compared concepts",
-        "similarities and differences",
-        "advantages and limitations where available",
+        "how each compared item works based on the excerpts",
+        "key similarities and differences stated in the excerpts",
     ],
     "procedure": [
         "ordered steps or stages",

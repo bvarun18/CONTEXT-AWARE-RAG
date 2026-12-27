@@ -231,3 +231,43 @@ def test_all_projects_aims_query_retrieves_one_overview_chunk_per_doc(monkeypatc
     assert all("abstract" in q.lower() and "aim" not in q.lower() or "purpose" in q.lower() for _, q in calls)
     assert captured_gen["top_k"] == 7
     assert len(captured_gen["retrieved_chunks"]) == 7
+
+
+def test_concept_comparison_uses_cross_collection_retrieval_not_per_doc(monkeypatch):
+    import src.api as api
+    from src.retrieval.query_analyzer import analyze_query
+
+    analysis = analyze_query("What is the difference between dense retrieval, BM25 and hybrid retrieval?")
+    assert analysis["intent"] == "comparison"
+    assert all("limitation" not in req.lower() for req in analysis["information_requirements"])
+
+    docs = [{"upload_id": ch * 32} for ch in "abcdefg"]
+    monkeypatch.setattr(api, "list_documents", lambda: docs)
+    calls = []
+    captured_gen = {}
+
+    def fake_retrieve(**kwargs):
+        calls.append(kwargs["documents"])
+        return [{
+            "chunk_id": "best-1",
+            "upload_id": "a" * 32,
+            "file_name": "paper3.pdf",
+            "section_heading": "D. Embedding",
+            "text": "Dense retrieval uses embeddings while BM25 uses sparse lexical matching.",
+        }]
+
+    monkeypatch.setattr(api, "retrieve_from_collection", fake_retrieve)
+    monkeypatch.setattr(
+        api,
+        "generate_answer",
+        lambda question, **kwargs: (captured_gen.update(kwargs) or {"answer": "ok"}),
+    )
+    api.ask(api.AskRequest(
+        question="What is the difference between dense retrieval, BM25 and hybrid retrieval?",
+        top_k=5,
+    ))
+
+    # Concept comparison searches the full collection ONCE (not 7 isolated per-doc calls).
+    assert len(calls) == 1
+    assert len(calls[0]) == 7
+    assert captured_gen["top_k"] == 5

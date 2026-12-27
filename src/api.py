@@ -6,7 +6,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from src.generation import generate_answer
 from src.retrieval import retrieve_from_collection
 from src.retrieval.query_analyzer import analyze_query, normalize_query_text
-from src.retrieval.evidence_selection import question_facets, select_passages
+from src.retrieval.evidence_selection import (
+    is_document_level_query,
+    question_facets,
+    select_passages,
+)
 from src.ingestion.document_registry import (
     list_documents,
     register_document,
@@ -179,18 +183,6 @@ def _is_generic_comparison(query: str) -> bool:
     return not (tokens - _GENERIC_COMPARISON_WORDS)
 
 
-def _is_all_documents_query(query: str) -> bool:
-    """Return True when the user asks about all/every/each uploaded document."""
-    return bool(
-        re.search(
-            r"\b(?:all|every|each)\b(?:\s+(?:of|the|these|those|uploaded|selected|given|available|research)){0,4}\s+"
-            r"(?:papers?|documents?|docs?|files?|projects?|studies|reports?|articles?)\b",
-            query,
-            re.I,
-        )
-    )
-
-
 def _comparison_focus_query(query: str) -> tuple[str, bool]:
     """Return ``(retrieval_query, is_generic)`` without comparison boilerplate."""
     if _is_generic_comparison(query):
@@ -285,10 +277,16 @@ def ask(request: AskRequest):
         facets = question_facets(normalized_question)
         pools = []
         total_candidates = 0
+        # Use per-document retrieval only when the user explicitly asks about
+        # multiple documents/papers/projects (e.g. "compare these selected projects",
+        # "compare the methodologies of all uploaded research papers", "give the aims
+        # of all projects"). Concept comparisons ("dense retrieval vs BM25 vs hybrid
+        # retrieval") use normal cross-collection hybrid retrieval so only relevant
+        # passages are selected.
         per_doc_comparison = (
             len(documents) > 1
             and len(facets) == 1
-            and (intent == "comparison" or _is_all_documents_query(normalized_question))
+            and is_document_level_query(normalized_question)
         )
         effective_top_k = (
             max(request.top_k, min(len(documents) * 2, 8))

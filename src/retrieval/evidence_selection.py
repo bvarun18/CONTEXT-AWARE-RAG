@@ -3,6 +3,20 @@ import re
 
 STOP = set("what are is the in this of and to for a an how does do with project paper which explain describe used use key".split())
 
+
+def is_document_level_query(question: str) -> bool:
+    """Return True when the user explicitly asks about uploaded/selected files as a group."""
+    return bool(
+        re.search(
+            r"\b(?:all|every|each|both|these|those|selected|uploaded|given|chosen|available|two|three|four)\b"
+            r"(?:\s+(?:of|the|these|those|uploaded|selected|given|available|research|two|three|four)){0,4}\s+"
+            r"(?:papers?|documents?|docs?|files?|projects?|studies|reports?|articles?)\b"
+            r"|\bcompare\s+(?:the\s+)?(?:two|three|four|all)\b",
+            question,
+            re.I,
+        )
+    )
+
 def evidence_intent(question: str) -> str:
     """Distinguish prior work, proposed methods and future work."""
     if re.search(r"\b(compare|comparison|difference|differences|distinguish|versus|vs\.?)\b", question, re.I):
@@ -197,14 +211,18 @@ def select_passages(
             # Keep generic "Results" heading boosts modest so they cannot override
             # stronger cross-encoder/topic matches (e.g., "4.5 Additional Results"
             # beating "4.1 Open-domain QA" for a Natural Questions query).
+            # Likewise, for specific concept comparisons ("dense retrieval vs BM25"),
+            # do not let Abstract/Introduction blindly outrank the section defining them.
             if intent_type == "results" and len(terms) > 1:
                 heading_score = (0.45 * section + 0.15 * preference) * max(0.3, overlap)
+            elif intent_type == "comparison" and not is_document_level_query(intent) and len(terms) > 1:
+                heading_score = (0.35 * section + 0.1 * preference) * max(0.2, overlap)
             else:
                 heading_score = 2.0 * section + preference
             # Rank position retains the hybrid retriever's semantic ordering.
             score = (
                 1 / (rank + 1)
-                + (1.2 if intent_type == "results" else 0.45) * overlap
+                + (1.2 if intent_type in ("results", "comparison") and len(terms) > 1 else 0.45) * overlap
                 + heading_score
                 + purpose_bonus
                 - appendix_penalty
