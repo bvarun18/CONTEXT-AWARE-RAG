@@ -190,26 +190,26 @@ def _comparison_focus_query(query: str) -> tuple[str, bool]:
     lower = query.casefold()
     # Keep intent keywords clean (no "compare"/"uploaded papers") so
     # select_passages applies overview/methods/results/existing/future preferences properly.
-    if re.search(r"\b(aims?|objectives?|goals?|purposes?|summary|summarize|overview)\b", lower):
-        return "abstract objectives introduction overview purpose goal", False
-    if re.search(r"\b(methodolog\w*|methods?|approach\w*|architectur\w*|techniqu\w*|framework|pipeline|implementation|training|workflow)\b", lower):
-        if re.search(r"\b(tool|dataset|benchmark|metric|evaluat)\w*\b", lower):
-            return (
-                "methodology method model architecture framework system modules "
-                "tools datasets benchmarks metrics evaluation strategies training",
-                False,
-            )
+    if re.search(r"\b(aims?|objectives?|goals?|purposes?|contributions?|summary|summarize|overview)\b", lower):
+        return "abstract objectives contributions introduction overview purpose goal", False
+    if re.search(r"\b(research\s+gaps?|gaps?|limitations?|weaknesses?)\b", lower):
+        return "research gap limitations challenges future work future scope conclusion", False
+    if re.search(r"\b(problems?|challenges?|issues?)\b", lower):
+        return "abstract introduction problem motivation challenge limitation research gap", False
+    if re.search(r"\b(datasets?|benchmarks?|corpora|corpus|tools?|metrics?)\b", lower) and not re.search(
+        r"\b(results?|findings?|outcomes?|accuracy|performance|evidence)\b", lower
+    ):
+        return "datasets benchmarks tools metrics evaluation setup experiments tasks", False
+    if re.search(r"\b(results?|findings?|outcomes?|performance|accuracy|scores?|evidence|more effective|strongest)\b", lower):
+        return "results findings evaluation experiments performance accuracy comparison", False
+    if re.search(r"\b(architectur\w*)\b", lower):
+        return "architecture model framework design system modules overview methodology", False
+    if re.search(r"\b(methodolog\w*|methods?|approach\w*|techniqu\w*|framework|pipeline|implementation|training|workflow)\b", lower):
         return (
             "methodology method proposed approach model architecture system modules "
             "evaluation strategies experimental setup training framework",
             False,
         )
-    if re.search(r"\b(tools?|datasets?|benchmarks?|corpora|metrics?)\b", lower):
-        return "datasets benchmarks tools metrics evaluation strategies experimental setup", False
-    if re.search(r"\b(results?|findings?|outcomes?|performance|accuracy|scores?)\b", lower):
-        return "results evaluation findings experiments analysis accuracy performance", False
-    if re.search(r"\b(limitations?|gaps?|problems?|challenges?|weaknesses?)\b", lower):
-        return "limitations challenges research gap problems background", False
     if re.search(r"\b(future|next steps?|enhancements?|scope)\b", lower):
         return "future scope future work enhancements improvements conclusion", False
     cleaned = " ".join(

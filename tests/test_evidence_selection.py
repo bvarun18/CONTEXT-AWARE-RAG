@@ -132,7 +132,11 @@ def test_build_source_repairs_pdf_line_wrap_hyphen_only():
 def test_results_heading_does_not_override_topic_match():
     from src.retrieval.evidence_selection import evidence_intent
 
-    assert evidence_intent("What datasets are used to evaluate RAG?") == "methods"
+    assert evidence_intent("What datasets are used to evaluate RAG?") == "datasets"
+    assert evidence_intent("What datasets are used in this study?") == "datasets"
+    strat = {"chunk_id": "strat", "section_heading": "3 Evaluation Strategies", "text": "Faithfulness metric."}
+    wikieval = {"chunk_id": "wiki", "section_heading": "4 The WikiEval Dataset", "text": "We construct WikiEval dataset."}
+    assert [c["chunk_id"] for c in select_passages(["What datasets are used in this study?"], [[strat, wikieval]], 1)] == ["wiki"]
     qa_chunk = {
         "chunk_id": "qa",
         "section_heading": "4.1 Open-domain Question Answering",
@@ -255,6 +259,24 @@ def test_is_document_level_query_distinguishes_files_from_concepts():
     assert is_document_level_query("compare both documents") is True
     assert is_document_level_query("What is the difference between dense retrieval, BM25 and hybrid retrieval?") is False
     assert is_document_level_query("Compare RAG-Sequence and RAG-Token") is False
+    assert is_document_level_query("Compare the methodologies used in the research papers.") is True
+    assert is_document_level_query("Which techniques are common across multiple papers?") is True
+    assert is_document_level_query("How do the research findings differ between the papers?") is True
+    assert is_document_level_query("Identify the similarities and differences between the proposed architectures.") is True
+    assert is_document_level_query("Which paper provides the strongest evidence for improving retrieval performance?") is True
+    assert is_document_level_query("Which research paper proposes a more effective approach, and what evidence supports the comparison?") is True
+
+
+def test_18_question_intents_and_facets():
+    from src.retrieval.evidence_selection import evidence_intent
+
+    assert evidence_intent("What are the major contributions of this research?") == "overview"
+    assert evidence_intent("What common problems are addressed across the uploaded papers?") == "existing"
+    assert evidence_intent("Identify research gaps that appear across the uploaded papers.") == "existing"
+    assert evidence_intent("Which paper provides the strongest evidence for improving retrieval performance?") == "comparison"
+    assert evidence_intent("How do the research findings differ between the papers?") == "comparison"
+    q12 = "Which research paper proposes a more effective approach, and what evidence supports the comparison?"
+    assert len(question_facets(q12)) == 1
 
 
 def test_concept_comparison_prefers_matching_terms_over_abstract_heading():

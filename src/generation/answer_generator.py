@@ -516,7 +516,7 @@ def _ungrounded_proper_nouns(
         if start == 0:
             continue
         before = cleaned[:start].rstrip()
-        if not before or before[-1] in ".!?:;\n(":
+        if not before or before[-1] in ".!?;\n(":
             continue
         # Skip degree/abbreviation fragments like "B.Tech" where a single letter + dot precedes.
         if re.search(r"\b[A-Za-z]\.$", cleaned[:start]):
@@ -1022,10 +1022,75 @@ def _generate_multi_doc_comparison(
         }
 
     used_sources = [used_sources_by_id[i] for i in sorted(used_sources_by_id)]
+    answer_text = "\n\n".join(sections_out)
+
+    # For cross-document synthesis questions (common problems/techniques,
+    # similarities/differences, research gaps, stronger evidence), add a short
+    # grounded summary citing ONLY the already-verified per-document facts.
+    wants_synthesis = bool(
+        re.search(
+            r"\b(common|similarities|differences|differ|more effective|strongest|"
+            r"which\s+(?:research\s+)?paper|research\s+gaps?|across)\b",
+            question,
+            re.I,
+        )
+    )
+    if wants_synthesis and len(sections_out) >= 2:
+        id_map_text = ", ".join(
+            f"[{src['citation_id']}] = {src.get('file_name') or 'Unknown source'}"
+            for src in used_sources
+        )
+        synth_prompt = (
+            f"Question: {question}\n\n"
+            f"Source citation mapping: {id_map_text}\n\n"
+            "Using ONLY the verified per-document summaries below, write 2-3 concise bullet points "
+            "directly answering the cross-document question (common themes, key differences, or which "
+            "paper provides stronger evidence based ONLY on the metrics/facts stated below).\n"
+            "Rules:\n"
+            "1. End EVERY bullet with the EXACT matching citation number(s) from the mapping above (e.g., [1], [2]).\n"
+            "2. Name the exact file name(s) when comparing papers and NEVER mismatch a paper name with another paper's citation number.\n"
+            "3. Do NOT add any facts not present in the summaries below.\n"
+            "4. Return only the bullet points.\n\n"
+            f"Verified summaries:\n{answer_text}\n\nSummary bullets:"
+        )
+        try:
+            synth = _clean_generated_answer(
+                _call_ollama(
+                    prompt=synth_prompt,
+                    model=model,
+                    base_url=ollama_url,
+                    num_predict=220,
+                ),
+                question,
+            )
+            synth_lines = [
+                line.strip()
+                for line in synth.splitlines()
+                if line.strip() and not _is_heading_only(line)
+                and _application_citation_groups(line, set(used_sources_by_id))
+            ]
+            if synth_lines:
+                synth_cand = "\n".join(
+                    line if re.match(r"^(?:[-*+•]|\d+\.)\s+", line) else f"- {line}"
+                    for line in synth_lines
+                )
+                synth_fb: list[str] = []
+                if _verify_citation_support(
+                    synth_cand, used_sources, model=verifier_model, ollama_url=ollama_url,
+                    feedback=synth_fb, question=question,
+                ):
+                    answer_text = f"**Cross-document summary:**\n{synth_cand}\n\n{answer_text}"
+                else:
+                    kept = _remove_rejected_sentences(synth_cand, synth_fb)
+                    if kept and _validate_citations(kept, set(used_sources_by_id)):
+                        answer_text = f"**Cross-document summary:**\n{kept}\n\n{answer_text}"
+        except RuntimeError:
+            pass
+
     if not fallback_files:
         return {
             "question": question,
-            "answer": "\n\n".join(sections_out),
+            "answer": answer_text,
             "sources": used_sources,
             "model": model,
             "grounded": True,
@@ -1034,7 +1099,7 @@ def _generate_multi_doc_comparison(
         }
     return {
         "question": question,
-        "answer": "\n\n".join(sections_out),
+        "answer": answer_text,
         "sources": used_sources,
         "model": model,
         "grounded": True,
@@ -1232,6 +1297,7 @@ def _section_excerpts(question: str, sources: list[dict], model: str) -> dict | 
         "existing": "Existing approaches and limitations",
         "results": "Results",
         "evaluation_plan": "Evaluation plan",
+        "datasets": "Datasets and benchmarks",
         "methods": "Methods and proposed approach",
         "overview": "Document overview",
     }
@@ -1798,12 +1864,20 @@ def generate_answer(
             cleaned_lines = []
             for idx, line in enumerate(raw_lines):
                 if _is_heading_only(line):
-                    # Look ahead past blank lines; drop if EOF or followed immediately by another heading.
+                    # Look ahead past blank lines; drop if EOF, followed by another heading,
+                    # or a bulleted empty label right above another bulleted "Label: value".
                     next_nonempty = next(
                         (later for later in raw_lines[idx + 1:] if later.strip()),
                         None,
                     )
-                    if next_nonempty is None or _is_heading_only(next_nonempty):
+                    if (
+                        next_nonempty is None
+                        or _is_heading_only(next_nonempty)
+                        or (
+                            re.match(r"^\s*[-*+•]\s+", line)
+                            and re.match(r"^\s*[-*+•]\s+[A-Z][^.!?:]{0,40}:\s+\S", next_nonempty)
+                        )
+                    ):
                         continue
                 cleaned_lines.append(line)
             while cleaned_lines and not cleaned_lines[-1].strip():

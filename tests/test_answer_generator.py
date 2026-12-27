@@ -1033,6 +1033,29 @@ def test_verifier_rejects_ungrounded_acronym_expansion():
     assert "Sri" in feedback[0] and "Krishna" in feedback[0]
 
 
+def test_verifier_catches_misspelled_proper_noun_after_colon():
+    from src.generation.answer_generator import _verify_citation_support
+
+    sources = [
+        {
+            "citation_id": 1,
+            "file_name": "varun.pdf",
+            "text": "Prefered Location\nMUNGANDA BHIMAVARAM",
+        }
+    ]
+    feedback = []
+    with patch("src.generation.answer_generator._call_ollama") as mock_llm:
+        ok = _verify_citation_support(
+            "- Location: Mungaonda Bhimavaram [1]",
+            sources,
+            feedback=feedback,
+            question="what it describes",
+        )
+    assert ok is False
+    mock_llm.assert_not_called()
+    assert "Mungaonda" in feedback[0]
+
+
 def test_verifier_rechecks_when_model_falsely_claims_quoted_text_missing():
     from src.generation.answer_generator import _verify_citation_support
 

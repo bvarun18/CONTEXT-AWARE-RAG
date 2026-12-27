@@ -8,9 +8,12 @@ def is_document_level_query(question: str) -> bool:
     """Return True when the user explicitly asks about uploaded/selected files as a group."""
     return bool(
         re.search(
-            r"\b(?:all|every|each|both|these|those|selected|uploaded|given|chosen|available|two|three|four)\b"
+            r"\b(?:all|every|each|both|these|those|selected|uploaded|given|chosen|available|multiple|two|three|four)\b"
             r"(?:\s+(?:of|the|these|those|uploaded|selected|given|available|research|two|three|four)){0,4}\s+"
             r"(?:papers?|documents?|docs?|files?|projects?|studies|reports?|articles?)\b"
+            r"|\b(?:across|between|among)\s+(?:the\s+|all\s+|these\s+|multiple\s+|uploaded\s+|selected\s+)?(?:research\s+)?(?:papers?|documents?|docs?|files?|projects?|studies|reports?|articles?)\b"
+            r"|\b(?:compare|comparison|differences?|similarities)\b.{0,40}\b(?:the\s+|all\s+|these\s+|proposed\s+)?(?:research\s+)?(?:papers?|documents?|docs?|files?|projects?|studies|architectures?)\b"
+            r"|\bwhich\s+(?:research\s+)?(?:papers?|documents?|docs?|studies|projects?)\b"
             r"|\bcompare\s+(?:the\s+)?(?:two|three|four|all)\b",
             question,
             re.I,
@@ -19,12 +22,14 @@ def is_document_level_query(question: str) -> bool:
 
 def evidence_intent(question: str) -> str:
     """Distinguish prior work, proposed methods and future work."""
-    if re.search(r"\b(compare|comparison|difference|differences|distinguish|versus|vs\.?)\b", question, re.I):
+    if re.search(r"\b(compare|comparison|difference|differences|differ|similarities|distinguish|versus|vs\.?|more effective|strongest)\b", question, re.I):
         return "comparison"
     if re.search(r"\bhow\b.*\b(?:evaluat\w*|test\w*|assess\w*)\b", question, re.I):
         return "evaluation_plan"
+    if re.search(r"\b(?:research\s+gaps?|gaps?)\b", question, re.I):
+        return "existing"
     if re.search(
-        r"\b(?:what|which)\s+(?:is\s+the\s+|are\s+the\s+)?(?:issue|problem|challenge|gap|limitation)s?\b"
+        r"\b(?:what|which)\s+(?:\w+\s+){0,2}(?:issue|problem|challenge|gap|limitation)s?\b"
         r".*\b(?:solv|address|tackl|overcom|mitigat)\w*\b",
         question,
         re.I,
@@ -44,12 +49,12 @@ def evidence_intent(question: str) -> str:
     if re.search(r"\b(datasets?|benchmarks?|corpora|corpus)\b", question, re.I) and not re.search(
         r"\b(results?|findings?|outcomes?|accuracy|scores?)\b", question, re.I
     ):
-        return "methods"
-    if re.search(r"finding|result|outcome|evaluat", question, re.I):
+        return "datasets"
+    if re.search(r"finding|result|outcome|evaluat|performance|evidence", question, re.I):
         return "results"
     if re.search(r"technolog|method|technique|rerank|improv|tradition|approach|enhancement|overcome|solv|tackl|address|mitigat", question, re.I):
         return "methods"
-    if re.search(r"aim|objective|purpose|goal|describe|overview|about|summari[sz]e|needed|motivation|why\b", question, re.I):
+    if re.search(r"aim|objective|purpose|goal|contribution|describe|overview|about|summari[sz]e|needed|motivation|why\b", question, re.I):
         return "overview"
     return "general"
 
@@ -64,6 +69,17 @@ SECTION_PREFERENCES = {
         "evaluation",
         "experiments",
         "methodology",
+    ),
+    "datasets": (
+        "datasets",
+        "dataset",
+        "benchmarks",
+        "benchmark",
+        "tasks and datasets",
+        "corpora",
+        "corpus",
+        "experimental setup",
+        "experiments",
     ),
     "methods": (
         "methodology",
@@ -82,7 +98,7 @@ SECTION_PREFERENCES = {
         "proposed",
     ),
     "comparison": ("abstract", "introduction", "overview", "methodology", "method", "evaluation strategies"),
-    "overview": ("abstract", "objectives", "introduction", "conclusion"),
+    "overview": ("abstract", "objectives", "contributions", "introduction", "conclusion"),
     "general": (),
 }
 
@@ -99,6 +115,13 @@ def question_facets(question: str) -> list[str]:
         flags=re.I,
     )
     valid = [part.strip(" ?") for part in parts if part.strip(" ?")]
+    # Keep dependent follow-on clauses ("...and what evidence supports the comparison?")
+    # attached to the main question instead of splitting into a stray facet.
+    if (
+        len(valid) == 2
+        and re.search(r"\b(?:supports?\s+(?:the\s+|this\s+|that\s+)?(?:comparison|claim|conclusion|it)|the\s+comparison)\b", valid[1], re.I)
+    ):
+        return [cleaned.strip(" ?")]
     # Reject degenerate splits where a leading "What/Which <noun>" phrase has no verb
     # because the verb is shared across the coordinated subject after "and".
     if (
