@@ -1008,3 +1008,85 @@ def test_partial_verification_reports_fallback_files():
     assert result["generation_status"] == "partial_verification"
     assert result["fallback_files"] == ["b.pdf"]
     assert "System B evaluates RAG pipelines." in result["answer"]
+
+
+def test_verifier_rejects_ungrounded_acronym_expansion():
+    from src.generation.answer_generator import _verify_citation_support
+
+    sources = [
+        {
+            "citation_id": 1,
+            "file_name": "varun.pdf",
+            "text": "My self B.varun . Now i am pursuring 2nd year btech in srkr bhimavaram.",
+        }
+    ]
+    feedback = []
+    with patch("src.generation.answer_generator._call_ollama") as mock_llm:
+        ok = _verify_citation_support(
+            "Varun studies at Sri Krishna Bhimavaram [1].",
+            sources,
+            feedback=feedback,
+            question="where he studies",
+        )
+    assert ok is False
+    mock_llm.assert_not_called()
+    assert "Sri" in feedback[0] and "Krishna" in feedback[0]
+
+
+def test_verifier_rechecks_when_model_falsely_claims_quoted_text_missing():
+    from src.generation.answer_generator import _verify_citation_support
+
+    sources = [
+        {
+            "citation_id": 1,
+            "file_name": "varun.pdf",
+            "text": "Skills\n\nJAVA DEVELOPER, Software development",
+        }
+    ]
+    responses = [
+        'The profession "JAVA DEVELOPER" is not mentioned in the cited text.\n\nVERDICT: UNSUPPORTED',
+        "JAVA DEVELOPER is explicitly listed under Skills.\n\nVERDICT: SUPPORTED",
+    ]
+    with patch("src.generation.answer_generator._call_ollama", side_effect=responses) as mock_llm:
+        ok = _verify_citation_support(
+            "His skills include JAVA DEVELOPER and Software development [1].",
+            sources,
+            question="what are his skills",
+        )
+    assert ok is True
+    assert mock_llm.call_count == 2
+
+
+def test_field_excerpt_extracts_labeled_field_on_unlabeled_chunk():
+    from src.generation.answer_generator import _field_excerpt
+
+    sources = [
+        {
+            "citation_id": 1,
+            "file_name": "varun.pdf",
+            "section_heading": None,
+            "text": "About Me\n\nStudent in srkr bhimavaram.\n\nSkills\n\nJAVA DEVELOPER, Software development\n\nCopyright © 2020-2021 AICTE.",
+        }
+    ]
+    result = _field_excerpt("what are his skills", sources, "llama3.2:3b")
+    assert result is not None
+    assert "JAVA DEVELOPER" in result["answer"]
+    assert "Software development" in result["answer"]
+    assert "[1]" in result["answer"]
+
+    study_res = _field_excerpt(
+        "where he studies",
+        [
+            {
+                "citation_id": 1,
+                "file_name": "varun.pdf",
+                "section_heading": None,
+                "text": "About Me\n\nMy self B.varun . Now i am pursuring 2nd year btech in srkr bhimavaram.\n\nSkills\n\nJAVA DEVELOPER",
+            }
+        ],
+        "llama3.2:3b",
+    )
+    assert study_res is not None
+    assert "srkr bhimavaram" in study_res["answer"].casefold()
+    assert "sri krishna" not in study_res["answer"].casefold()
+    assert "srikakulam" not in study_res["answer"].casefold()

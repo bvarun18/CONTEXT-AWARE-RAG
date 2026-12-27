@@ -467,12 +467,105 @@ def _parse_verifier_verdict(response: str, allowed: tuple[str, ...]) -> str | No
     return verdicts.pop()
 
 
+_COMMON_CAPITALIZED_WORDS = {
+    "table", "figure", "section", "sections", "appendix", "page", "pages",
+    "source", "sources", "document", "documents", "paper", "papers", "research",
+    "author", "authors", "project", "projects", "study", "studies", "here",
+    "key", "note", "notes", "proposed", "method", "methods", "methodology",
+    "model", "models", "system", "systems", "framework", "approach", "overview",
+    "summary", "conclusion", "results", "evaluation", "future", "introduction",
+    "abstract", "the", "this", "these", "those", "both", "however",
+    "additionally", "finally", "first", "second", "third", "fourth", "yes", "no",
+    "male", "female", "true", "false", "none", "unknown", "module", "modules",
+    "part", "step", "steps", "task", "tasks", "query", "queries", "answer",
+    "answers", "question", "questions", "context", "retrieval", "generation",
+    "augmentation", "embedding", "embeddings", "chunk", "chunks", "chunking",
+    "hybrid", "dense", "sparse", "lexical", "semantic", "data", "dataset",
+    "datasets", "metric", "metrics", "tool", "tools", "baseline", "baselines",
+}
+
+
+def _ungrounded_proper_nouns(
+    sentence: str,
+    cited_sources: list[dict],
+    question: str = "",
+) -> list[str]:
+    """Return mid-sentence capitalized proper nouns absent from cited source text."""
+    # Remove citations and leading bullet/heading wrappers.
+    cleaned = re.sub(r"\[\d+(?:\s*,\s*\d+)*\]", "", sentence)
+    cleaned = re.sub(r"^\s*(?:[-*+•]\s+|\d+\.\s+)", "", cleaned).strip()
+    cleaned = cleaned.replace("**", "").replace("__", "")
+    if not cleaned:
+        return []
+
+    reference_parts = [question]
+    for src in cited_sources:
+        reference_parts.append(str(src.get("text") or ""))
+        reference_parts.append(str(src.get("file_name") or ""))
+        reference_parts.append(str(src.get("section_heading") or ""))
+        reference_parts.extend(str(s) for s in (src.get("sections") or []))
+    ref_text = " ".join(reference_parts).casefold()
+    ref_words = set(re.findall(r"[a-z0-9]+", ref_text))
+    ref_compact = re.sub(r"[^a-z0-9]+", "", ref_text)
+
+    # Identify tokens that appear mid-sentence (not right after start or sentence/colon break).
+    missing: list[str] = []
+    seen: set[str] = set()
+    for match in re.finditer(r"(?<![A-Za-z0-9])[A-Z][a-z]{2,}\b", cleaned):
+        start = match.start()
+        if start == 0:
+            continue
+        before = cleaned[:start].rstrip()
+        if not before or before[-1] in ".!?:;\n(":
+            continue
+        # Skip degree/abbreviation fragments like "B.Tech" where a single letter + dot precedes.
+        if re.search(r"\b[A-Za-z]\.$", cleaned[:start]):
+            continue
+        word = match.group(0)
+        low = word.casefold()
+        if low in seen or low in _COMMON_CAPITALIZED_WORDS:
+            continue
+        candidates = {low}
+        if low.endswith("ies") and len(low) > 4:
+            candidates.add(low[:-3] + "y")
+        if low.endswith("es") and len(low) > 4:
+            candidates.add(low[:-2])
+        if low.endswith("s") and len(low) > 3:
+            candidates.add(low[:-1])
+        if candidates & ref_words:
+            continue
+        # Handle hyphenated/joined tokens in OCR or titles (e.g. "BTech" vs "btech").
+        if len(low) >= 4 and low in ref_compact:
+            continue
+        seen.add(low)
+        missing.append(word)
+    return missing
+
+
+def _verifier_misread_quote(raw_verdict: str, cited_evidence: str) -> str | None:
+    """Return a quoted phrase if the verifier falsely claims it is absent from cited text."""
+    if not re.search(
+        r"\b(not mentioned|not present|not stated|missing from|absent from|does not mention|doesn't mention)\b",
+        raw_verdict,
+        re.I,
+    ):
+        return None
+    norm_evidence = " ".join(cited_evidence.casefold().split())
+    for match in re.finditer(r'["\']([^"\'\n]{3,60})["\']', raw_verdict):
+        phrase = match.group(1).strip()
+        norm_phrase = " ".join(phrase.casefold().split())
+        if len(norm_phrase) >= 3 and norm_phrase in norm_evidence:
+            return phrase
+    return None
+
+
 def _verify_citation_support(
     answer: str,
     sources: list[dict],
     model: str = DEFAULT_VERIFIER_MODEL,
     ollama_url: str = DEFAULT_OLLAMA_URL,
     feedback: list[str] | None = None,
+    question: str = "",
 ) -> bool:
     """Verify every cited sentence and collect all failed verdicts."""
 
@@ -546,6 +639,20 @@ def _verify_citation_support(
         ):
             continue
 
+        cited_sources = [src for src in sources if src["citation_id"] in cited_ids]
+        ungrounded_nouns = _ungrounded_proper_nouns(sentence, cited_sources, question=question)
+        if ungrounded_nouns:
+            all_supported = False
+            if feedback is not None:
+                feedback.append(
+                    f"Sentence {sentence_number}: {sentence}\n"
+                    "VERDICT: UNSUPPORTED\n"
+                    f"REASON: Proper noun(s) {', '.join(repr(n) for n in ungrounded_nouns)} "
+                    "do not appear in the cited source text. Copy exact names and abbreviations "
+                    "as written in the source without expanding acronyms."
+                )
+            continue
+
         cited_evidence = "\n\n".join(
             f"Source [{source_id}] ({source_file_map[source_id]}):\n{source_map[source_id]}"
             for source_id in sorted(cited_ids)
@@ -560,7 +667,7 @@ def _verify_citation_support(
 
         verification_prompt = f"""Check whether the cited text supports every factual claim in the answer sentence.
 Mark SUPPORTED for faithful paraphrases, summaries, grammatical rewording, or combining details stated in the cited text.
-Mark UNSUPPORTED if the sentence adds facts not present in the cited text, contradicts it, invents an acronym expansion, mixes up terms or definitions, or attributes details from a different document to the cited source.
+Mark UNSUPPORTED if the sentence adds facts not present in the cited text, contradicts it, invents an acronym expansion, replaces an abbreviation with a guessed full name, mixes up terms or definitions, or attributes details from a different document to the cited source.
 {multi_file_rule}Mark UNCERTAIN if the cited text is ambiguous.
 
 First write one short sentence comparing the answer sentence to the cited text, then on the final line write exactly one of:
@@ -599,6 +706,27 @@ Cited text: {cited_evidence}
                 re.I,
             ):
                 verdict = "UNSUPPORTED"
+            elif verdict == "UNSUPPORTED":
+                misread = _verifier_misread_quote(raw_verdict, cited_evidence)
+                if misread:
+                    recheck_prompt = (
+                        verification_prompt
+                        + f'\nNote: The cited text DOES contain the exact phrase "{misread}". '
+                        "Re-read the cited text carefully and re-evaluate."
+                    )
+                    raw_verdict = _call_ollama(
+                        prompt=recheck_prompt,
+                        model=model,
+                        base_url=ollama_url,
+                        num_predict=100,
+                    ).strip().upper()
+                    print(
+                        f"SEMANTIC VERIFIER RECHECK SENTENCE {sentence_number}:",
+                        repr(raw_verdict),
+                    )
+                    verdict = _parse_verifier_verdict(
+                        raw_verdict, ("SUPPORTED", "UNSUPPORTED", "UNCERTAIN")
+                    ) or "UNCERTAIN"
 
         except RuntimeError as exc:
             if feedback is not None:
@@ -814,7 +942,7 @@ def _generate_multi_doc_comparison(
                     )
                     feedback: list[str] = []
                     if _verify_citation_support(
-                        candidate, file_sources, model=verifier_model, ollama_url=ollama_url, feedback=feedback
+                        candidate, file_sources, model=verifier_model, ollama_url=ollama_url, feedback=feedback, question=question
                     ):
                         doc_bullets = candidate
                         doc_verified = True
@@ -850,7 +978,7 @@ def _generate_multi_doc_comparison(
                                 )
                                 rev_fb: list[str] = []
                                 if _verify_citation_support(
-                                    rev_cand, file_sources, model=verifier_model, ollama_url=ollama_url, feedback=rev_fb
+                                    rev_cand, file_sources, model=verifier_model, ollama_url=ollama_url, feedback=rev_fb, question=question
                                 ):
                                     doc_bullets = rev_cand
                                     doc_verified = True
@@ -985,7 +1113,7 @@ def _build_prompt(
         "You are a precise document Q&A assistant. Answer the question using ONLY the excerpts below.\n"
         "Rules:\n"
         "1. Write a clear, natural, well-structured answer in your own words (staying strictly faithful to the excerpts).\n"
-        "2. Do NOT use any outside knowledge, do NOT mix up definitions, do NOT invent acronym expansions, and do NOT add facts not explicitly stated in the excerpts.\n"
+        "2. Do NOT use any outside knowledge, do NOT mix up definitions, do NOT invent acronym expansions, and do NOT replace abbreviations or short names with guessed full names — copy names and abbreviations exactly as written in the excerpts.\n"
         "3. Do NOT add robotic labels like 'From the document:' or repeat section titles as bare headings.\n"
         f"4. Put ONLY the matching excerpt number ([1] to [{max_source_id}]) in square brackets at the end of EVERY factual sentence or bullet item (e.g., [1] or [2]). Never invent or copy other reference numbers.\n"
         "5. If the question asks for multiple items or parts, use concise bullet points so each part is clearly answered.\n"
@@ -1188,6 +1316,103 @@ def _section_excerpts(question: str, sources: list[dict], model: str) -> dict | 
             "model": model, "grounded": True, "answer_verified": True,
             "answer_method": "source_excerpt", "verification_status": "source_excerpt",
             "unanswered_parts": missing}
+
+
+def _field_excerpt(question: str, sources: list[dict], model: str) -> dict | None:
+    """Return exact matching label/field lines when synthesis fails on unlabeled chunks."""
+    stop = {
+        "what", "are", "is", "the", "a", "an", "of", "in", "on", "for", "to",
+        "his", "her", "their", "its", "my", "our", "this", "that", "these",
+        "those", "who", "where", "when", "why", "how", "does", "do", "did",
+        "can", "tell", "give", "show", "list", "me", "please", "from", "about",
+    }
+    raw_terms = re.findall(r"[a-z0-9]+", question.casefold())
+    terms = {t for t in raw_terms if t not in stop and len(t) >= 3}
+    if not terms:
+        return None
+    # Expand common question synonyms so paraphrases like "where he studies"
+    # match lines containing degree/institution terms (e.g. "btech", "college").
+    synonym_groups = [
+        (
+            {"study", "studies", "studying", "studied", "college", "school", "university", "institute", "education"},
+            {"study", "studies", "studying", "college", "school", "university", "institute", "btech", "mtech", "bsc", "msc", "phd", "degree", "pursuing", "pursuring", "academic"},
+        ),
+        (
+            {"phone", "mobile", "number", "contact", "call"},
+            {"phone", "mobile", "contact", "tel", "telephone"},
+        ),
+        (
+            {"work", "works", "job", "role", "position", "company", "employer"},
+            {"work", "job", "role", "position", "company", "employer", "intern", "engineer", "developer"},
+        ),
+    ]
+    expanded_terms = set(terms)
+    for triggers, extras in synonym_groups:
+        if terms & triggers:
+            expanded_terms |= extras
+    terms = expanded_terms
+
+    hits: list[tuple[float, str, dict]] = []
+    for source in sources:
+        citation = source["citation_id"]
+        lines = [line.strip() for line in str(source.get("text") or "").splitlines() if line.strip()]
+        for idx, line in enumerate(lines):
+            low = line.casefold()
+            line_words = set(re.findall(r"[a-z0-9]+", low))
+            # Standalone label line (e.g., "Skills") followed by value line(s).
+            if len(line.split()) <= 4 and (terms & line_words) and ":" not in line:
+                values = []
+                for nxt in lines[idx + 1 : idx + 3]:
+                    if re.match(r"^(?:copyright|view uploaded|edit\s*\(|share\b)", nxt, re.I):
+                        break
+                    if len(nxt.split()) <= 30:
+                        values.append(nxt)
+                if values:
+                    snippet = f"{line}: {'; '.join(values)}"
+                    hits.append((3.0 + len(terms & line_words), snippet, source))
+                    continue
+            # Inline "Label : Value" match.
+            if ":" in line:
+                label_part = line.split(":", 1)[0].casefold()
+                label_words = set(re.findall(r"[a-z0-9]+", label_part))
+                overlap = len(terms & label_words)
+                if overlap:
+                    hits.append((2.5 + overlap, line, source))
+                    continue
+            # General keyword overlap on content line.
+            overlap = len(terms & line_words)
+            if overlap and len(line.split()) >= 4:
+                hits.append((float(overlap), line, source))
+
+    if not hits:
+        return None
+    hits.sort(key=lambda item: -item[0])
+    chosen_lines = []
+    used = []
+    seen_ids = set()
+    seen_text = set()
+    for _, snippet, source in hits:
+        key = snippet.casefold()
+        if key in seen_text:
+            continue
+        seen_text.add(key)
+        chosen_lines.append(f"- {snippet} [{source['citation_id']}]")
+        if source["citation_id"] not in seen_ids:
+            seen_ids.add(source["citation_id"])
+            used.append(source)
+        if len(chosen_lines) >= 2:
+            break
+    return {
+        "question": question,
+        "answer": "\n".join(chosen_lines),
+        "sources": used,
+        "model": model,
+        "grounded": True,
+        "answer_verified": True,
+        "answer_method": "source_excerpt",
+        "verification_status": "source_excerpt",
+        "unanswered_parts": [],
+    }
 
 
 def generate_answer(
@@ -1410,7 +1635,7 @@ def generate_answer(
         feedback = []
         try:
             claims_verified = _verify_citation_support(
-                answer, sources, model=verifier_model, ollama_url=ollama_url, feedback=feedback)
+                answer, sources, model=verifier_model, ollama_url=ollama_url, feedback=feedback, question=question)
             verified = claims_verified
             missing_docs = _missing_comparison_documents(question, answer, sources, ids)
             if verified and missing_docs:
@@ -1492,7 +1717,7 @@ def generate_answer(
                         "verification_status": "abstained",
                     }
                 if _validate_citations(revised, ids) and _verify_citation_support(
-                    revised, sources, model=verifier_model, ollama_url=ollama_url, feedback=revised_feedback
+                    revised, sources, model=verifier_model, ollama_url=ollama_url, feedback=revised_feedback, question=question
                 ):
                     if not _missing_comparison_documents(question, revised, sources, ids):
                         # After one coverage repair attempt, retain a 100% claim-verified
@@ -1590,6 +1815,7 @@ def generate_answer(
             _comparison_excerpts(question, sources, model)
             or _aim_excerpt(question, chunks, model)
             or _section_excerpts(question, sources, model)
+            or _field_excerpt(question, sources, model)
         )
         if excerpt:
             excerpt["generation_status"] = "verification_failed"
