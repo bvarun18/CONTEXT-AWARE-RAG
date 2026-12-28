@@ -329,3 +329,52 @@ def test_compound_query_carries_subject_into_pronoun_facet(monkeypatch):
     ))
     assert len(seen_queries) == 2
     assert "ragas" in seen_queries[1].casefold()
+
+
+def test_ambiguous_questions_request_clarification_without_retrieval(monkeypatch):
+    import src.api as api
+    from src.retrieval.query_analyzer import detect_ambiguity
+
+    for q in (
+        "explain this",
+        "tell me the main thing",
+        "what is good in this",
+        "is it actually working",
+        "is this same as other ai",
+    ):
+        assert detect_ambiguity(q), f"Expected ambiguity for: {q}"
+
+    monkeypatch.setattr(
+        api,
+        "retrieve_from_collection",
+        lambda **kwargs: (_ for _ in ()).throw(AssertionError("Should not retrieve for ambiguous query")),
+    )
+    res = api.ask(api.AskRequest(question="explain this", top_k=3))
+    assert res["verification_status"] == "clarification_needed"
+    assert res["answer_verified"] is False
+    assert res["grounded"] is False
+    assert res["sources"] == []
+    assert "clarify" in res["answer"].casefold() or "which part" in res["answer"].casefold()
+
+
+def test_ordinal_document_selector_targets_requested_document():
+    import src.api as api
+
+    docs = [
+        {"upload_id": "a" * 32, "file_name": "first.pdf"},
+        {"upload_id": "b" * 32, "file_name": "second.pdf"},
+    ]
+    assert [d["file_name"] for d in api._select_ordinal_document("Answer using only the second document.", docs)] == ["second.pdf"]
+    assert [d["file_name"] for d in api._select_ordinal_document("Summarize from the first paper.", docs)] == ["first.pdf"]
+    assert len(api._select_ordinal_document("Compare both documents.", docs)) == 2
+
+
+def test_multi_facet_compound_split_for_system_self_rag_ragas():
+    from src.retrieval.evidence_selection import question_facets
+
+    facets = question_facets(
+        "Compare our proposed system with Self-RAG and explain how Ragas could evaluate our system."
+    )
+    assert len(facets) == 2
+    assert "Self-RAG" in facets[0]
+    assert "Ragas" in facets[1]

@@ -1272,7 +1272,9 @@ def _build_prompt(
         "3. Do NOT add robotic labels like 'From the document:' or repeat section titles as bare headings.\n"
         f"4. Put ONLY the matching excerpt number ([1] to [{max_source_id}]) in square brackets at the end of EVERY factual sentence or bullet item (e.g., [1] or [2]). Never invent or copy other reference numbers.\n"
         "5. If the question asks for multiple items or parts, use concise bullet points so each part is clearly answered.\n"
-        "6. Keep existing approaches, proposed methods, and future work strictly separate.\n"
+        "6. Keep existing approaches, proposed methods, and future work strictly separate. "
+        "Distinguish proposed/planned designs and evaluation criteria from completed experiments: "
+        "if a document only describes a plan without completed numerical results or a final model selection, state that explicitly.\n"
         "7. If the excerpts do not contain the answer, say exactly: "
         f"\"{INSUFFICIENT_EVIDENCE}\"\n"
         f"{extra_rules_text}"
@@ -1330,6 +1332,19 @@ _GENERIC_SUBJECT_WORDS = {
     "hybrid", "dense", "sparse", "lexical", "semantic", "dynamic",
     "conflict", "conflicts", "conflicting", "disagree", "disagreement",
     "contradict", "contradiction", "inconsistent", "multiple", "several",
+    "ai", "ml", "nlp", "api", "pdf", "docx", "html", "txt",
+    "contain", "contains", "contained", "according", "actually", "working",
+    "good", "bad", "thing", "say", "says", "said", "mention", "mentions",
+    "mentioned", "launched", "achieve", "achieved", "prove", "proven",
+    "always", "completely", "exact", "percentage", "completed", "yet",
+    "today", "relevant", "simple", "words", "recommend", "recommends",
+    "better", "worse", "superior", "outperform", "outperforms", "equal",
+    "identical", "main", "part", "point", "idea", "anything", "something",
+    "nothing", "everything", "anyone", "someone", "everyone", "someone",
+    "around", "across", "within", "without", "through", "during", "after",
+    "before", "under", "still", "even", "now", "well", "does", "done",
+    "paper1", "paper2", "paper3", "paper4", "paper5", "paper6",
+    "first", "second", "third", "fourth", "fifth", "sixth",
 }
 
 _SELF_DOC_REFERENCE_RE = re.compile(
@@ -1374,22 +1389,32 @@ def _extract_question_subjects(question: str) -> list[str]:
     for match in re.finditer(r"\b[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+\b|\b[A-Za-z]+[A-Z][A-Za-z0-9]*\b", cleaned):
         _add(match.group(0))
 
-    # 2. Explicit target phrases (even in all lowercase, e.g. "give about chatgpt", "is chatgpt differ from this").
+    # 2. Explicit target phrases (even in all lowercase or comma/conjunction lists,
+    # e.g. "give about chatgpt", "according to chatgpt,google", "contain chatgpt information",
+    # "google ai and our project are same", "who invented the internet", "capital of japan").
     phrase_patterns = [
-        r"\b(?:give|tell\s+me|explain|describe|define|info(?:rmation)?)\s+(?:about|on|regarding)\s+([a-z0-9][a-z0-9._+-]*(?:\s+[a-z0-9][a-z0-9._+-]*)?)",
-        r"\b(?:when|where|who|how)\s+(?:was|were|is|are|did)\s+([a-z0-9][a-z0-9._+-]*)\b",
-        r"\b(?:is|are)\s+([a-z0-9][a-z0-9._+-]*)\s+(?:differ(?:ent|s)?|similar|better|worse)\b",
-        r"\b(?:differ(?:ent|s)?|compare|distinguish)\s+(?:from|with|to|between)\s+([a-z0-9][a-z0-9._+-]*)\b",
+        r"\b(?:give|tell\s+me|explain|describe|define|info(?:rmation)?)\s+(?:about|on|regarding)\s+([a-z0-9][a-z0-9._+-]*(?:[\s,/]+(?:or|and)?[\s,/]*[a-z0-9][a-z0-9._+-]*){0,3})",
+        r"\baccording\s+to\s+([a-z0-9][a-z0-9._+-]*(?:[\s,/]+(?:or|and)?[\s,/]*[a-z0-9][a-z0-9._+-]*){0,3})",
+        r"\b(?:contains?|includes?|mentions?|mentioned|covers?)\s+(?:any\s+|about\s+)?([a-z0-9][a-z0-9._+-]*(?:[\s,/]+(?:or|and)?[\s,/]*[a-z0-9][a-z0-9._+-]*){0,3})\s*(?:information|info|details?|data|references?)?",
+        r"\bsay(?:s|ing)?\s+about\s+([a-z0-9][a-z0-9._+-]*(?:[\s,/]+(?:or|and)?[\s,/]*[a-z0-9][a-z0-9._+-]*){0,3})",
+        r"\b(?:when|where|who|how)\s+(?:was|were|is|are|did|does|do)\s+([a-z0-9][a-z0-9._+-]*(?:\s+[a-z0-9][a-z0-9._+-]*)?)",
+        r"\b(?:invented|created|founded|launched|released|built|won)\s+(?:the\s+|a\s+|an\s+)?([a-z0-9][a-z0-9._+-]*(?:\s+[a-z0-9][a-z0-9._+-]*){0,2})",
+        r"\b(?:capital|population|weather|ceo|founder|president|area|height|distance|size|price|cost)\s+(?:of|in|at|today)\s*(?:the\s+)?([a-z0-9][a-z0-9._+-]*)",
+        r"\b(?:how\s+many)\s+([a-z0-9][a-z0-9._+-]*)\s+(?:are|is|were|was)\b",
+        r"\b(?:is|are)\s+([a-z0-9][a-z0-9._+-]*)\s+(?:differ(?:ent|s)?|similar|better|worse|the\s+same|mentioned|included|used|discussed)\b",
+        r"\b(?:same\s+as|better\s+than|worse\s+than|differ(?:ent|s)?\s+from|compare\s+(?:with|to|between)|distinguish\s+(?:from|between))\s+(?:the\s+|a\s+|an\s+)?([a-z0-9][a-z0-9._+-]*(?:\s+[a-z0-9][a-z0-9._+-]*)?)",
+        r"\b([a-z0-9][a-z0-9._+-]*)\s+(?:and|or)\s+(?:our|this|the)\s+(?:project|paper|system|model|document)\s+(?:is|are)\s+(?:the\s+)?same\b",
+        r"^\s*([a-z0-9][a-z0-9._+-]*)(?:\s+ai)?\s+(?:and|or)\s+(?:our|this|the)\s+(?:project|paper|system|model|document)\b",
         r"\b([a-z0-9][a-z0-9._+-]*)\s+(?:vs\.?|versus)\s+([a-z0-9][a-z0-9._+-]*)\b",
         r"\bbetween\s+([a-z0-9][a-z0-9._+-]*)\s+and\s+([a-z0-9][a-z0-9._+-]*)\b",
-        r"\b(?:what\s+(?:is|are|was|were)|about)\s+([a-z0-9][a-z0-9._+-]*)\b",
+        r"\b(?:what\s+(?:is|are|was|were)|about)\s+(?:the\s+|a\s+|an\s+)?([a-z0-9][a-z0-9._+-]*(?:\s+[a-z0-9][a-z0-9._+-]*)?)",
     ]
     for pat in phrase_patterns:
         for match in re.finditer(pat, cleaned, re.I):
             for group in match.groups():
                 if not group:
                     continue
-                for piece in group.split():
+                for piece in re.split(r"[\s,/]+", group):
                     _add(piece)
 
     # 3. Mid-sentence capitalized proper nouns / acronyms (skip index 0).
@@ -1401,6 +1426,19 @@ def _extract_question_subjects(question: str) -> list[str]:
             continue
         _add(match.group(0))
 
+    # Drop redundant parts already covered by a hyphenated entity (e.g. keep "Self-RAG" without duplicate "Self", "RAG").
+    hyphenated_parts = {
+        part.casefold()
+        for tok in found
+        if "-" in tok
+        for part in tok.split("-")
+        if len(part) >= 2
+    }
+    if hyphenated_parts:
+        found = [
+            tok for tok in found
+            if "-" in tok or tok.casefold() not in hyphenated_parts
+        ]
     return found
 
 

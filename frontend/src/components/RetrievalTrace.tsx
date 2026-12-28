@@ -16,6 +16,12 @@ function formatMs(ms: number): string {
 }
 
 function statusLabel(status: string, answerMethod?: string): { text: string; tone: string } {
+  if (status === 'partial' || status === 'partial_comparison') {
+    return { text: 'Partial Evidence', tone: 'excerpt' }
+  }
+  if (status === 'clarification_needed') {
+    return { text: 'Needs Clarification', tone: 'abstained' }
+  }
   if (answerMethod === 'source_excerpt') return { text: 'Document Excerpt', tone: 'excerpt' }
   if (status === 'verified') return { text: 'Verified', tone: 'verified' }
   if (status === 'abstained') return { text: 'Abstained', tone: 'abstained' }

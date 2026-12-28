@@ -1411,3 +1411,78 @@ def test_section_excerpts_never_substitutes_wrong_subject():
         [wrong_source],
         "llama3.2:3b",
     ) is None
+
+
+def test_comma_and_according_to_unrelated_entities_abstain():
+    rag_doc = [
+        {
+            "file_name": "firstreview2.docx",
+            "section_heading": "ABSTRACT",
+            "text": "The proposed Context-Aware RAG System uses dynamic document chunking and hybrid retrieval.",
+        }
+    ]
+    for q in (
+        "does our project contain any information according to chatgpt,google",
+        "does our project contain any information according to chatgpt or google",
+        "does our project contain chatgpt information",
+        "what about google ai",
+        "Who invented ChatGPT?",
+        "What is Google Gemini?",
+        "How does Netflix recommend movies?",
+        "What is the capital of Japan?",
+        "Who is the CEO of OpenAI?",
+        "How does a smartphone work?",
+        "What is quantum computing?",
+        "How many planets are in the solar system?",
+        "What is the weather today?",
+        "Who invented the internet?",
+        "When was Google Gemini launched?",
+        "Who won the 2026 football World Cup?",
+    ):
+        with patch("src.generation.answer_generator._call_ollama") as mock_llm:
+            result = generate_answer(q, top_k=3, retrieved_chunks=rag_doc)
+        mock_llm.assert_not_called()
+        assert result["verification_status"] == "abstained", f"Failed on: {q}"
+        assert result["answer"] == INSUFFICIENT_EVIDENCE, f"Failed on: {q}"
+        assert result["answer_verified"] is False
+
+
+def test_same_as_and_better_than_comparisons_mark_partial_evidence():
+    rag_doc = [
+        {
+            "file_name": "firstreview2.docx",
+            "section_heading": "METHODOLOGY",
+            "text": "The proposed system performs hybrid retrieval using dense embeddings and BM25, followed by reranking.",
+        }
+    ]
+
+    def fake_ollama(prompt, **kwargs):
+        if "Check whether the cited text supports" in prompt:
+            return "Faithful.\n\nVERDICT: SUPPORTED"
+        return "- The proposed system performs hybrid retrieval using dense embeddings and BM25 [1]."
+
+    for q in (
+        "google ai and our project are same",
+        "Is ChatGPT the same as our project?",
+        "How is our project different from Google Gemini?",
+        "Is our project better than ChatGPT?",
+    ):
+        with patch("src.generation.answer_generator._call_ollama", side_effect=fake_ollama):
+            result = generate_answer(q, top_k=3, retrieved_chunks=rag_doc)
+        assert result["verification_status"] == "partial", f"Failed on: {q}"
+        assert result["generation_status"] == "partial_comparison", f"Failed on: {q}"
+        assert result["answer_verified"] is False
+        assert result["grounded"] is True
+        assert result["missing_subjects"], f"Missing subjects empty on: {q}"
+
+
+def test_extract_question_subjects_dedupes_hyphenated_entities():
+    from src.generation.answer_generator import _extract_question_subjects
+
+    subjs = _extract_question_subjects(
+        "Compare our proposed system with Self-RAG and explain how Ragas could evaluate our system."
+    )
+    assert "Self-RAG" in subjs
+    assert "Ragas" in subjs
+    assert "Self" not in subjs
+    assert "RAG" not in subjs

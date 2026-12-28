@@ -144,6 +144,8 @@ def _identify_intent(query: str) -> str:
 
     if re.search(
         r"\b(compare|comparison|difference|differences|differ|different|similarities|"
+        r"same(?:\s+as)?|identical|equal|"
+        r"better\s+than|worse\s+than|outperform\w*|superior|"
         r"conflict\w*|disagree\w*|contradict\w*|inconsistent|"
         r"distinguish|versus|vs\.?|more effective|strongest evidence)\b",
         normalized,
@@ -228,6 +230,63 @@ def _extract_key_concepts(query: str) -> list[str]:
             seen.add(token)
 
     return concepts
+
+
+def detect_ambiguity(query: str) -> str | None:
+    """Return a clarification prompt for genuinely ambiguous standalone questions."""
+    if not isinstance(query, str):
+        return None
+    cleaned = " ".join(normalize_query_text(query).casefold().strip(" ?!.,;:'\"").split())
+    if not cleaned:
+        return None
+
+    if re.fullmatch(
+        r"(?:please\s+)?(?:explain|describe|clarify|elaborate|tell\s+me\s+(?:more\s+)?about|summarize|what\s+is|about)\s+"
+        r"(?:this|it|that|this\s+one|that\s+one|the\s+above)",
+        cleaned,
+    ):
+        return (
+            "Your question is a bit broad—which part of the uploaded document(s) would you like "
+            "explained (for example: objective, methodology, architecture, technologies, limitations, or results)?"
+        )
+
+    if re.fullmatch(
+        r"(?:tell\s+me\s+)?(?:the\s+)?main\s+(?:thing|point|idea|part)|what\s+is\s+(?:the\s+)?main\s+thing",
+        cleaned,
+    ):
+        return (
+            "Could you clarify what you mean by the 'main thing'—do you want the overall objective/summary, "
+            "the proposed methodology, or the key findings?"
+        )
+
+    if re.fullmatch(
+        r"what\s*(?:is|'s)\s+(?:good|best|bad|wrong|special|useful|new)\s+(?:in|about)\s+(?:this|it|that)(?:\s+(?:project|paper|system|document))?",
+        cleaned,
+    ):
+        return (
+            "Could you clarify which aspect you want evaluated—for example, key contributions/objectives, "
+            "advantages over conventional approaches, or reported evaluation results?"
+        )
+
+    if re.fullmatch(
+        r"is\s+(?:it|this|this\s+(?:project|system|model))\s+(?:actually\s+)?working(?:\s+(?:well|properly))?",
+        cleaned,
+    ):
+        return (
+            "Could you clarify whether you are asking about how the proposed design works "
+            "or whether completed experimental results are reported in the uploaded document(s)?"
+        )
+
+    if re.search(r"\b(?:other|another|some|different)\s+(?:ai|ais|model|models|system|systems|chatbot|chatbots|tool|tools)\b", cleaned) and not re.search(
+        r"\b(?:fixed[- ]size|dense|sparse|bm25|faiss|rag|traditional|conventional|baseline|self[- ]rag|dpr|ragas|chatgpt|gemini|gpt)\b",
+        cleaned,
+    ):
+        return (
+            "Which specific AI system or uploaded document would you like to compare against? "
+            "Please name it explicitly so I can check the uploaded documents for evidence."
+        )
+
+    return None
 
 
 def analyze_query(query: str) -> dict[str, Any]:

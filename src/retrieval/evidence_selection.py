@@ -23,7 +23,7 @@ def is_document_level_query(question: str) -> bool:
 
 def evidence_intent(question: str) -> str:
     """Distinguish prior work, proposed methods and future work."""
-    if re.search(r"\b(compare|comparison|difference|differences|differ|different|similarities|conflict\w*|disagree\w*|contradict\w*|inconsistent|distinguish|versus|vs\.?|more effective|strongest)\b", question, re.I):
+    if re.search(r"\b(compare|comparison|difference|differences|differ|different|similarities|same(?:\s+as)?|identical|better\s+than|worse\s+than|conflict\w*|disagree\w*|contradict\w*|inconsistent|distinguish|versus|vs\.?|more effective|strongest)\b", question, re.I):
         return "comparison"
     if re.search(r"\bhow\b.*\b(?:evaluat\w*|test\w*|assess\w*)\b", question, re.I):
         return "evaluation_plan"
@@ -110,6 +110,7 @@ def question_facets(question: str) -> list[str]:
     parts = re.split(
         r"\s+and\s+(?="
         r"(?:what|how|why|which)\b"
+        r"|(?:explain|describe|summarize|compare)\b"
         r"|(?:the\s+)?(?:technologies|methods|results|findings|objectives|future\s+work|future\s+scope|future\s+enhancements|future\s+improvements)\b"
         r")",
         cleaned,

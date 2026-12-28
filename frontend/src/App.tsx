@@ -185,6 +185,9 @@ function CitationAnswer({
 }
 
 function StatusBadge({ result }: { result: NonNullable<ChatMessage['result']> }) {
+  if (result.verification_status === 'clarification_needed') {
+    return <span className="status-badge badge-abstained">Needs Clarification</span>
+  }
   if (result.generation_status === 'partial_comparison' || result.verification_status === 'partial') {
     return (
       <span className="status-badge badge-excerpt">

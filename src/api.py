@@ -5,7 +5,11 @@ from pydantic import BaseModel, Field
 from fastapi.middleware.cors import CORSMiddleware
 from src.generation import generate_answer
 from src.retrieval import retrieve_from_collection
-from src.retrieval.query_analyzer import analyze_query, normalize_query_text
+from src.retrieval.query_analyzer import (
+    analyze_query,
+    detect_ambiguity,
+    normalize_query_text,
+)
 from src.retrieval.evidence_selection import (
     is_document_level_query,
     question_facets,
@@ -219,6 +223,49 @@ def _comparison_focus_query(query: str) -> tuple[str, bool]:
     return (cleaned or "abstract introduction overview purpose goal framework"), not bool(cleaned)
 
 
+def _select_ordinal_document(question: str, documents: list[dict]) -> list[dict]:
+    """Narrow documents when the user asks using only the first/second/third document."""
+    if len(documents) < 2:
+        return documents
+    ordinals = {"first": 0, "second": 1, "third": 2, "fourth": 3, "fifth": 4, "last": -1}
+    match = re.search(
+        r"\b(?:only|just|from)\s+(?:the\s+)?(first|second|third|fourth|fifth|last)\s+(?:document|doc|paper|file|pdf)\b",
+        question,
+        re.I,
+    )
+    if not match:
+        return documents
+    idx = ordinals[match.group(1).casefold()]
+    if idx == -1 or idx < len(documents):
+        return [documents[idx]]
+    return documents
+
+
+def _documents_matching_subject(subject: str, documents: list[dict]) -> list[dict]:
+    """Find selected documents whose indexed chunks contain the requested subject."""
+    import json
+
+    target = subject.casefold()
+    compact = re.sub(r"[^a-z0-9]+", "", target)
+    matches = []
+    for doc in documents:
+        upload_id = doc.get("upload_id")
+        if not upload_id:
+            continue
+        meta_path = UPLOAD_ROOT / upload_id / "index" / "faiss_metadata.json"
+        if not meta_path.is_file():
+            continue
+        try:
+            raw = meta_path.read_text(encoding="utf-8").casefold()
+        except OSError:
+            continue
+        if re.search(rf"(?<![a-z0-9]){re.escape(target)}(?![a-z0-9])", raw):
+            matches.append(doc)
+        elif len(compact) >= 4 and compact in re.sub(r"[^a-z0-9]+", "", raw):
+            matches.append(doc)
+    return matches
+
+
 @app.post("/ask")
 def ask(request: AskRequest):
     import time
@@ -236,6 +283,35 @@ def ask(request: AskRequest):
         query_analysis["original_query"] = request.question.strip()
         intent = query_analysis["intent"]
 
+        # Step 1b: Clarify genuinely ambiguous standalone questions instead of
+        # returning unrelated document summaries.
+        resolved_followup = retrieval_question.strip() != request.question.strip()
+        if not resolved_followup:
+            clarification = detect_ambiguity(normalized_question)
+            if clarification:
+                response = {
+                    "question": request.question.strip(),
+                    "answer": clarification,
+                    "sources": [],
+                    "model": read_workspace_settings()["answer_model"],
+                    "grounded": False,
+                    "answer_verified": False,
+                    "verification_status": "clarification_needed",
+                }
+                query_analysis["intent"] = "ambiguous"
+                response["retrieval_trace"] = _build_retrieval_trace(
+                    query_analysis=query_analysis,
+                    facets=[normalized_question.strip()],
+                    documents_searched=0,
+                    candidate_k=0,
+                    total_candidates=0,
+                    selected_chunks=[],
+                    response=response,
+                    retrieval_ms=0.0,
+                    total_ms=(time.perf_counter() - total_start) * 1000,
+                )
+                return response
+
         # Step 2: Adjust retrieval depth based on query intent.
         candidate_k = (
             40 if intent in {"comparison", "procedure"}
@@ -250,6 +326,7 @@ def ask(request: AskRequest):
             if not ids or not ids <= known:
                 raise HTTPException(status_code=404, detail="Selected documents were not found.")
             documents = [doc for doc in documents if doc["upload_id"] in ids]
+        documents = _select_ordinal_document(normalized_question, documents)
 
         if not documents:
             response = generate_answer(
@@ -415,6 +492,79 @@ def ask(request: AskRequest):
                 effective_top_k,
                 balance_documents=(intent == "comparison" and len(documents) > 1),
             )
+            # Entity-targeted guarantee for multi-document queries: if the question
+            # names an entity (e.g., "ChatGPT", "Self-RAG", "Ragas") that exists in
+            # specific selected document(s) but was crowded out of top_k, retrieve
+            # from those matching document(s) directly so evidence is never missed.
+            if len(documents) > 1:
+                from src.generation.answer_generator import (
+                    _extract_question_subjects,
+                    _has_self_reference,
+                    _subject_in_sources,
+                )
+                extra_chunks = []
+                seen_chunk_keys = {
+                    (c.get("upload_id"), c.get("chunk_id") or c.get("chunk_index"))
+                    for c in chunks
+                }
+                for subj in _extract_question_subjects(normalized_question):
+                    if _subject_in_sources(subj, chunks):
+                        continue
+                    matching_docs = _documents_matching_subject(subj, documents)
+                    if not matching_docs:
+                        continue
+                    targeted = retrieve_from_collection(
+                        query=f"{subj} {normalized_question}",
+                        documents=matching_docs,
+                        candidate_k=candidate_k,
+                        final_k=min(4, len(matching_docs) * 2),
+                        expand_context=False,
+                        hybrid_search=True,
+                        use_cross_encoder=True,
+                        exclude_instruction_examples=True,
+                    )
+                    total_candidates += len(targeted)
+                    # Prefer a passage that literally mentions the requested subject.
+                    subj_hit = next(
+                        (c for c in targeted if _subject_in_sources(subj, [c])),
+                        targeted[0] if targeted else None,
+                    )
+                    if subj_hit is not None:
+                        ck = (subj_hit.get("upload_id"), subj_hit.get("chunk_id") or subj_hit.get("chunk_index"))
+                        if ck not in seen_chunk_keys:
+                            seen_chunk_keys.add(ck)
+                            extra_chunks.append(subj_hit)
+                # Also ensure a project-proposal/review document is present when the user
+                # compares "our proposed system" / "our project" against named papers.
+                if (
+                    _has_self_reference(normalized_question)
+                    and not any(
+                        "context-aware rag" in str(c.get("text") or "").casefold()
+                        or "proposed system" in str(c.get("text") or "").casefold()
+                        for c in chunks + extra_chunks
+                    )
+                ):
+                    proj_docs = _documents_matching_subject("proposed system", documents)
+                    if proj_docs:
+                        proj_hits = retrieve_from_collection(
+                            query="abstract methodology proposed system",
+                            documents=proj_docs[:1],
+                            candidate_k=candidate_k,
+                            final_k=2,
+                            expand_context=False,
+                            hybrid_search=True,
+                            use_cross_encoder=True,
+                            exclude_instruction_examples=True,
+                        )
+                        total_candidates += len(proj_hits)
+                        if proj_hits:
+                            ck = (proj_hits[0].get("upload_id"), proj_hits[0].get("chunk_id") or proj_hits[0].get("chunk_index"))
+                            if ck not in seen_chunk_keys:
+                                seen_chunk_keys.add(ck)
+                                extra_chunks.append(proj_hits[0])
+                if extra_chunks:
+                    chunks = chunks + extra_chunks
+                    effective_top_k = len(chunks)
         retrieval_ms = (time.perf_counter() - retrieval_start) * 1000
 
         # Step 4: Generate the grounded answer.
