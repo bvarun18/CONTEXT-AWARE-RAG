@@ -271,3 +271,33 @@ def test_concept_comparison_uses_cross_collection_retrieval_not_per_doc(monkeypa
     assert len(calls) == 1
     assert len(calls[0]) == 7
     assert captured_gen["top_k"] == 5
+
+
+def test_delete_single_document_keeps_other_uploads(monkeypatch, tmp_path):
+    import json
+    import src.api as api
+
+    uploads = tmp_path / "uploads"
+    id_a = "a" * 32
+    id_b = "b" * 32
+    (uploads / id_a).mkdir(parents=True)
+    (uploads / id_b).mkdir(parents=True)
+    registry = uploads / "registry.json"
+    registry.write_text(
+        json.dumps([
+            {"upload_id": id_a, "file_name": "paper_a.pdf"},
+            {"upload_id": id_b, "file_name": "paper_b.pdf"},
+        ]),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(api, "UPLOAD_ROOT", uploads)
+    monkeypatch.setattr(api.document_registry, "REGISTRY_PATH", registry)
+    monkeypatch.setattr(api, "list_documents", lambda: json.loads(registry.read_text(encoding="utf-8")))
+
+    res = api.delete_document(id_a)
+    assert res == {"deleted": True, "upload_id": id_a, "file_name": "paper_a.pdf"}
+    assert not (uploads / id_a).exists()
+    assert (uploads / id_b).exists()
+    remaining = json.loads(registry.read_text(encoding="utf-8"))
+    assert [doc["upload_id"] for doc in remaining] == [id_b]

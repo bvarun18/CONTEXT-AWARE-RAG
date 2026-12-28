@@ -67,7 +67,11 @@ type UploadItem = {
   error?: string
 }
 
-type ConfirmDialog = { kind: 'delete' | 'clear'; document?: DocumentRecord } | null
+type ConfirmDialog =
+  | { kind: 'delete'; document: DocumentRecord }
+  | { kind: 'delete-selected'; uploadIds: string[] }
+  | { kind: 'clear' }
+  | null
 
 function shortTitle(text: string, maxLen = 44): string {
   const clean = text.replace(/\s+/g, ' ').trim()
@@ -488,20 +492,52 @@ function App() {
       try {
         await api.deleteDocument(dialog.document.upload_id)
         setDocuments((current) =>
-          current.filter((doc) => doc.upload_id !== dialog.document?.upload_id),
+          current.filter((doc) => doc.upload_id !== dialog.document.upload_id),
         )
         setSelectedIds((current) =>
-          current.filter((value) => value !== dialog.document?.upload_id),
+          current.filter((value) => value !== dialog.document.upload_id),
         )
-        setDetailDocument(null)
+        setDetailDocument((current) =>
+          current?.upload_id === dialog.document.upload_id ? null : current,
+        )
       } catch (error) {
         setDocsError(error instanceof Error ? error.message : 'Could not delete the document.')
+      }
+    } else if (dialog?.kind === 'delete-selected' && dialog.uploadIds.length > 0) {
+      const targetIds = dialog.uploadIds
+      const results = await Promise.allSettled(
+        targetIds.map((id) => api.deleteDocument(id)),
+      )
+      const deletedIds = new Set<string>()
+      const failedCount = results.filter((result, idx) => {
+        if (result.status === 'fulfilled') {
+          deletedIds.add(targetIds[idx])
+          return false
+        }
+        return true
+      }).length
+      if (deletedIds.size > 0) {
+        setDocuments((current) =>
+          current.filter((doc) => !deletedIds.has(doc.upload_id)),
+        )
+        setSelectedIds((current) =>
+          current.filter((value) => !deletedIds.has(value)),
+        )
+        setDetailDocument((current) =>
+          current && deletedIds.has(current.upload_id) ? null : current,
+        )
+      }
+      if (failedCount > 0) {
+        setDocsError(
+          `Could not delete ${failedCount} selected ${failedCount === 1 ? 'document' : 'documents'}.`,
+        )
       }
     } else if (dialog?.kind === 'clear') {
       try {
         await api.clearDocuments()
         setDocuments([])
         setSelectedIds([])
+        setDetailDocument(null)
       } catch (error) {
         setDocsError(error instanceof Error ? error.message : 'Could not clear the library.')
       }
@@ -677,6 +713,15 @@ function App() {
                           <small>{doc.chunks_indexed ?? 0} chunks indexed</small>
                         </span>
                       </button>
+                      <button
+                        type="button"
+                        className="doc-del"
+                        onClick={() => setDialog({ kind: 'delete', document: doc })}
+                        aria-label={`Delete ${doc.file_name}`}
+                        title={`Delete ${doc.file_name}`}
+                      >
+                        <TrashIcon size={13} />
+                      </button>
                     </div>
                   )
                 })}
@@ -696,13 +741,25 @@ function App() {
                   >
                     {selectedIds.length === documents.length ? 'Clear selection' : 'Select all'}
                   </button>
-                  <button
-                    type="button"
-                    className="danger-text"
-                    onClick={() => setDialog({ kind: 'clear' })}
-                  >
-                    Clear library
-                  </button>
+                  {selectedIds.length > 0 ? (
+                    <button
+                      type="button"
+                      className="danger-text"
+                      onClick={() =>
+                        setDialog({ kind: 'delete-selected', uploadIds: [...selectedIds] })
+                      }
+                    >
+                      Delete selected ({selectedIds.length})
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="danger-text"
+                      onClick={() => setDialog({ kind: 'clear' })}
+                    >
+                      Clear library
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -1373,19 +1430,33 @@ function App() {
           <section className="modal-card is-confirm" role="alertdialog" aria-modal="true">
             <div className="confirm-head">
               <AlertIcon size={20} />
-              <h2>{dialog.kind === 'clear' ? 'Clear entire library?' : 'Delete document?'}</h2>
+              <h2>
+                {dialog.kind === 'clear'
+                  ? 'Clear entire library?'
+                  : dialog.kind === 'delete-selected' && dialog.uploadIds.length > 1
+                    ? `Delete ${dialog.uploadIds.length} selected documents?`
+                    : 'Delete document?'}
+              </h2>
             </div>
             <p className="confirm-body">
               {dialog.kind === 'clear'
                 ? `This permanently deletes all ${documents.length} indexed documents.`
-                : `“${dialog.document?.file_name}” and its search index will be permanently removed.`}
+                : dialog.kind === 'delete-selected'
+                  ? dialog.uploadIds.length === 1
+                    ? `“${documents.find((doc) => doc.upload_id === dialog.uploadIds[0])?.file_name || 'Selected document'}” and its search index will be permanently removed.`
+                    : `The ${dialog.uploadIds.length} selected documents and their search indexes will be permanently removed.`
+                  : `“${dialog.document.file_name}” and its search index will be permanently removed.`}
             </p>
             <div className="modal-actions">
               <button type="button" className="ghost-btn" onClick={() => setDialog(null)}>
                 Cancel
               </button>
               <button type="button" className="danger-btn" onClick={() => void confirmDelete()}>
-                {dialog.kind === 'clear' ? 'Clear library' : 'Delete'}
+                {dialog.kind === 'clear'
+                  ? 'Clear library'
+                  : dialog.kind === 'delete-selected' && dialog.uploadIds.length > 1
+                    ? `Delete ${dialog.uploadIds.length} files`
+                    : 'Delete'}
               </button>
             </div>
           </section>

@@ -351,9 +351,35 @@ kbd {
   color: var(--muted);
 }
 
+.doc-del {
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  opacity: 0;
+  transition: opacity 0.14s, color 0.14s, background 0.14s;
+}
+
+.doc-row:hover .doc-del,
+.doc-row.is-selected .doc-del,
+.doc-del:focus-visible {
+  opacity: 1;
+}
+
+.doc-del:hover {
+  color: var(--rose);
+  background: var(--rose-soft);
+}
+
 .library-footer-actions {
   display: flex;
   justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
   padding: 2px 4px 0;
   font-size: 11.5px;
 }
