@@ -1113,3 +1113,64 @@ def test_field_excerpt_extracts_labeled_field_on_unlabeled_chunk():
     assert "srkr bhimavaram" in study_res["answer"].casefold()
     assert "sri krishna" not in study_res["answer"].casefold()
     assert "srikakulam" not in study_res["answer"].casefold()
+
+
+def test_verifier_rejects_mismatched_filename_citation():
+    from src.generation.answer_generator import _verify_citation_support
+
+    sources = [
+        {"citation_id": 6, "file_name": "research paper5.pdf", "text": "Ragas evaluates RAG pipelines."},
+        {"citation_id": 7, "file_name": "research paper6.pdf", "text": "SELF-RAG controls critique types."},
+    ]
+    feedback = []
+    with patch("src.generation.answer_generator._call_ollama") as mock_llm:
+        ok = _verify_citation_support(
+            "Research paper6.pdf proposes a framework for controlling critique types [6, 7].",
+            sources,
+            feedback=feedback,
+        )
+    assert ok is False
+    mock_llm.assert_not_called()
+    assert "[6] (research paper5.pdf)" in feedback[0]
+
+
+def test_multi_doc_comparison_skips_irrelevant_documents():
+    chunks = [
+        {"file_name": "research paper1.pdf", "section_heading": "Abstract", "text": "RAG combines parametric and non-parametric memory."},
+        {"file_name": "research paper2.pdf", "section_heading": "Abstract", "text": "DPR learns dense passage embeddings."},
+        {"file_name": "varun.pdf", "section_heading": None, "text": "Profile of Student Edit (./edit_profile_user.php) || < Share | men avatar"},
+    ]
+
+    def fake_ollama(prompt, **kwargs):
+        if "ONLY varun.pdf" in prompt:
+            return "NOT_RELEVANT"
+        if "ONLY research paper1.pdf" in prompt:
+            return "- Combines parametric and non-parametric memory [1]."
+        if "ONLY research paper2.pdf" in prompt:
+            return "- Learns dense passage embeddings [2]."
+        if "Check whether the cited text supports" in prompt:
+            return "Faithful.\n\nVERDICT: SUPPORTED"
+        return "- Both research paper1.pdf and research paper2.pdf use retrieval [1, 2]."
+
+    with patch("src.generation.answer_generator._call_ollama", side_effect=fake_ollama):
+        result = generate_answer(
+            "Compare the objectives of all uploaded research papers.",
+            top_k=3,
+            retrieved_chunks=chunks,
+        )
+
+    assert result["verification_status"] == "verified"
+    assert result["skipped_files"] == ["varun.pdf"]
+    assert "varun.pdf" not in result["answer"]
+    assert [s["file_name"] for s in result["sources"]] == ["research paper1.pdf", "research paper2.pdf"]
+
+
+def test_clean_excerpt_sentences_skips_html_chrome():
+    from src.generation.answer_generator import _clean_excerpt_sentences
+
+    raw = (
+        "Profile of Student Edit (./edit_profile_user.php) || < Share | men avatar AICTE ID. "
+        "We introduce a dual-encoder framework for dense passage retrieval."
+    )
+    cleaned = _clean_excerpt_sentences(raw, 4)
+    assert cleaned == ["We introduce a dual-encoder framework for dense passage retrieval."]

@@ -902,7 +902,7 @@ function App() {
                       </div>
                     </div>
 
-                    {message.result?.generation_status && (
+                    {(message.result?.generation_status || message.result?.skipped_files?.length) && (
                       <div className="notice-banner">
                         <AlertIcon size={14} />
                         <span>
@@ -914,7 +914,12 @@ function App() {
                                 ? message.result.fallback_files?.length
                                   ? `Verified per document — direct excerpt(s) used for ${message.result.fallback_files.join(', ')}.`
                                   : 'Verified per document — direct excerpt(s) used where a summary could not pass claim verification.'
-                                : 'Verification service was unavailable — showing direct document excerpts.'}
+                                : message.result.generation_status
+                                  ? 'Verification service was unavailable — showing direct document excerpts.'
+                                  : 'All relevant documents verified.'}
+                          {message.result.skipped_files?.length
+                            ? ` Skipped unrelated document(s): ${message.result.skipped_files.join(', ')}.`
+                            : ''}
                         </span>
                       </div>
                     )}

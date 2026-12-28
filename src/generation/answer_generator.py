@@ -559,6 +559,53 @@ def _verifier_misread_quote(raw_verdict: str, cited_evidence: str) -> str | None
     return None
 
 
+def _mismatched_filename_citations(
+    sentence: str,
+    sources: list[dict],
+    cited_ids: set[int],
+) -> list[int]:
+    """Return cited IDs pointing to files not named when a sentence names specific file(s)."""
+    if len(cited_ids) < 2:
+        return []
+    files_by_id = {
+        src["citation_id"]: (src.get("file_name") or "").strip()
+        for src in sources
+        if (src.get("file_name") or "").strip()
+    }
+    distinct_files = set(files_by_id.values())
+    if len(distinct_files) < 2:
+        return []
+
+    low = sentence.casefold()
+    mentioned_files: set[str] = set()
+    for fname in distinct_files:
+        f_low = fname.casefold()
+        stem = re.sub(r"\.[a-z0-9]{2,5}$", "", f_low)
+        # Match full filename ("research paper6.pdf" / "a.pdf") or stems >= 3 chars ("research paper6").
+        patterns = [re.escape(f_low)]
+        if len(stem) >= 3:
+            patterns.append(re.escape(stem))
+        # Also match compact/spaced number variants like "paper6" <-> "paper 6".
+        compact_match = re.match(r"^research\s+paper\s*(\d+)$", stem)
+        if compact_match:
+            num = compact_match.group(1)
+            patterns.append(rf"paper\s*{num}\b")
+        if any(re.search(rf"(?<![a-z0-9]){pat}(?![a-z0-9])", low) for pat in patterns):
+            mentioned_files.add(fname)
+
+    if not mentioned_files:
+        return []
+    cited_files = {files_by_id[cid] for cid in cited_ids if cid in files_by_id}
+    # Only flag when the sentence explicitly references named file(s) AND also cites
+    # at least one other file not mentioned anywhere in that sentence.
+    if not (mentioned_files & cited_files):
+        return []
+    return sorted(
+        cid for cid in cited_ids
+        if files_by_id.get(cid) and files_by_id[cid] not in mentioned_files
+    )
+
+
 def _verify_citation_support(
     answer: str,
     sources: list[dict],
@@ -624,6 +671,20 @@ def _verify_citation_support(
             source_file_map[source_id]
             for source_id in cited_ids
         }
+
+        mismatched_ids = _mismatched_filename_citations(sentence, sources, cited_ids)
+        if mismatched_ids:
+            all_supported = False
+            if feedback is not None:
+                bad_desc = ", ".join(
+                    f"[{cid}] ({source_file_map[cid]})" for cid in mismatched_ids
+                )
+                feedback.append(
+                    f"Sentence {sentence_number}: {sentence}\n"
+                    "VERDICT: UNSUPPORTED\n"
+                    f"REASON: Citation(s) {bad_desc} do not match the file name(s) stated in this sentence."
+                )
+            continue
 
         # Exact source wording can be checked locally ONLY when every citation
         # belongs to the same file; multi-file citations must be checked so one
@@ -814,8 +875,13 @@ def _clean_excerpt_sentences(text: str, max_source_id: int) -> list[str]:
         # Skip truncated chunk-boundary fragments starting with lowercase/punctuation.
         if not re.match(r"^[A-Z\"“(]", sent):
             continue
-        # Skip figure/chart axis dumps (e.g. "1st 5th 10th ... Accuracy 20 Total...").
-        if re.search(r"\bFigure\s+\d+\s*:", sent) or re.search(r"\b\d+(?:st|nd|rd|th)\s+\d+(?:st|nd|rd|th)\b", sent):
+        # Skip figure/chart axis dumps (e.g. "1st 5th 10th ... Accuracy 20 Total...")
+        # and web/HTML UI chrome scraped from print-to-PDF pages.
+        if (
+            re.search(r"\bFigure\s+\d+\s*:", sent)
+            or re.search(r"\b\d+(?:st|nd|rd|th)\s+\d+(?:st|nd|rd|th)\b", sent)
+            or re.search(r"\|\||<\s*Share\b|\(\./[a-z0-9_./-]+\)|\bmen\s+avatar\b", sent, re.I)
+        ):
             continue
         tokens = sent.split()
         numeric_tokens = sum(1 for tok in tokens if re.search(r"\d", tok))
@@ -894,6 +960,7 @@ def _generate_multi_doc_comparison(
     sections_out: list[str] = []
     used_sources_by_id: dict[int, dict] = {}
     fallback_files: list[str] = []
+    skipped_files: list[str] = []
 
     for fname, file_sources in by_file.items():
         doc_ids = {src["citation_id"] for src in file_sources}
@@ -905,17 +972,18 @@ def _generate_multi_doc_comparison(
         )
         example_id = file_sources[0]["citation_id"]
         doc_prompt = (
-            f"You are summarizing ONLY {fname} to answer this question:\n"
+            f"You are checking and summarizing ONLY {fname} to answer this question:\n"
             f"{question}\n\n"
             "Rules:\n"
-            "1. Write 1-2 concise bullet points stating what this document specifically proposes, uses, or evaluates, based ONLY on the excerpt(s) below.\n"
-            f"2. End EVERY bullet point with the matching citation number in square brackets (e.g., [{example_id}]).\n"
-            "3. Do NOT invent facts, do NOT expand acronyms unless written in the excerpt, and do NOT write headings or extra notes.\n"
-            "4. If the excerpt lacks details for the exact question, summarize the document's main approach/method stated in the excerpt.\n\n"
-            f"Excerpts for {fname}:\n{excerpts_text}\n\nBullets:"
+            "1. FIRST check relevance: if this document is unrelated to the question (for example, it is a personal profile/resume/admin page rather than a research paper or technical document addressing the question), reply with EXACTLY: NOT_RELEVANT\n"
+            "2. Otherwise, write 1-2 concise bullet points stating what this document actually states relevant to the question, based ONLY on the excerpt(s) below.\n"
+            f"3. End EVERY bullet point with the matching citation number in square brackets (e.g., [{example_id}]).\n"
+            "4. Do NOT invent facts, do NOT expand acronyms unless written in the excerpt, do NOT claim a document 'proposes a system' unless the excerpt explicitly says so, and do NOT write headings or extra notes.\n\n"
+            f"Excerpts for {fname}:\n{excerpts_text}\n\nResponse:"
         )
         doc_bullets = ""
         doc_verified = False
+        doc_irrelevant = False
         try:
             draft = _clean_generated_answer(
                 _call_ollama(
@@ -926,6 +994,9 @@ def _generate_multi_doc_comparison(
                 ),
                 question,
             )
+            if draft and re.match(r"^\s*[-*•]?\s*NOT[_\s-]?RELEVANT\b", draft, re.I):
+                doc_irrelevant = True
+                draft = ""
             if draft and _is_explicit_abstention(draft):
                 draft = ""
             if draft:
@@ -990,6 +1061,10 @@ def _generate_multi_doc_comparison(
         except RuntimeError:
             doc_bullets = ""
 
+        if doc_irrelevant:
+            skipped_files.append(fname)
+            continue
+
         if not doc_verified or not doc_bullets:
             fallback_files.append(fname)
             fallback_lines = []
@@ -1047,10 +1122,11 @@ def _generate_multi_doc_comparison(
             "directly answering the cross-document question (common themes, key differences, or which "
             "paper provides stronger evidence based ONLY on the metrics/facts stated below).\n"
             "Rules:\n"
-            "1. End EVERY bullet with the EXACT matching citation number(s) from the mapping above (e.g., [1], [2]).\n"
-            "2. Name the exact file name(s) when comparing papers and NEVER mismatch a paper name with another paper's citation number.\n"
-            "3. Do NOT add any facts not present in the summaries below.\n"
-            "4. Return only the bullet points.\n\n"
+            "1. Each bullet MUST compare or connect at least 2 different papers from the summaries below (naming each exact file name).\n"
+            "2. End EVERY bullet with the EXACT matching citation number(s) from the mapping above (e.g., [1], [2]).\n"
+            "3. NEVER cite a paper's number unless that paper is explicitly named and supported in the bullet.\n"
+            "4. Do NOT add any facts not present in the summaries below.\n"
+            "5. Return only the bullet points.\n\n"
             f"Verified summaries:\n{answer_text}\n\nSummary bullets:"
         )
         try:
@@ -1088,7 +1164,7 @@ def _generate_multi_doc_comparison(
             pass
 
     if not fallback_files:
-        return {
+        result = {
             "question": question,
             "answer": answer_text,
             "sources": used_sources,
@@ -1097,7 +1173,10 @@ def _generate_multi_doc_comparison(
             "answer_verified": True,
             "verification_status": "verified",
         }
-    return {
+        if skipped_files:
+            result["skipped_files"] = skipped_files
+        return result
+    result = {
         "question": question,
         "answer": answer_text,
         "sources": used_sources,
@@ -1109,6 +1188,9 @@ def _generate_multi_doc_comparison(
         "generation_status": "partial_verification",
         "fallback_files": fallback_files,
     }
+    if skipped_files:
+        result["skipped_files"] = skipped_files
+    return result
 
 
 def _build_prompt(
