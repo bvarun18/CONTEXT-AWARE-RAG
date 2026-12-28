@@ -185,6 +185,13 @@ function CitationAnswer({
 }
 
 function StatusBadge({ result }: { result: NonNullable<ChatMessage['result']> }) {
+  if (result.generation_status === 'partial_comparison' || result.verification_status === 'partial') {
+    return (
+      <span className="status-badge badge-excerpt">
+        <AlertIcon size={12} /> Partial Evidence
+      </span>
+    )
+  }
   if (result.generation_status === 'partial_verification') {
     return (
       <span className="status-badge badge-excerpt">
@@ -967,7 +974,11 @@ function App() {
                             ? 'Local LLM is unavailable — showing verified excerpts directly from your document.'
                             : message.result.generation_status === 'verification_failed'
                               ? 'Generated draft could not pass claim verification — showing exact document excerpts instead.'
-                              : message.result.generation_status === 'partial_verification'
+                              : message.result.generation_status === 'partial_comparison'
+                                ? message.result.missing_subjects?.length
+                                  ? `Supported evidence from your document(s) is shown below — missing evidence for: ${message.result.missing_subjects.join(', ')}.`
+                                  : 'Supported evidence from your document(s) is shown below — one requested subject is missing.'
+                                : message.result.generation_status === 'partial_verification'
                                 ? message.result.fallback_files?.length
                                   ? `Verified per document — direct excerpt(s) used for ${message.result.fallback_files.join(', ')}.`
                                   : 'Verified per document — direct excerpt(s) used where a summary could not pass claim verification.'

@@ -13,6 +13,7 @@ def is_document_level_query(question: str) -> bool:
             r"(?:papers?|documents?|docs?|files?|projects?|studies|reports?|articles?)\b"
             r"|\b(?:across|between|among)\s+(?:the\s+|all\s+|these\s+|multiple\s+|uploaded\s+|selected\s+)?(?:research\s+)?(?:papers?|documents?|docs?|files?|projects?|studies|reports?|articles?)\b"
             r"|\b(?:compare|comparison|differences?|similarities)\b.{0,40}\b(?:the\s+|all\s+|these\s+|proposed\s+)?(?:research\s+)?(?:papers?|documents?|docs?|files?|projects?|studies|architectures?)\b"
+            r"|\b(?:compare|comparison|difference|differences|versus|vs\.?)\b.{0,60}\.(?:pdf|docx?|txt|html?|md)\b"
             r"|\bwhich\s+(?:research\s+)?(?:papers?|documents?|docs?|studies|projects?)\b"
             r"|\bcompare\s+(?:the\s+)?(?:two|three|four|all)\b",
             question,
@@ -22,7 +23,7 @@ def is_document_level_query(question: str) -> bool:
 
 def evidence_intent(question: str) -> str:
     """Distinguish prior work, proposed methods and future work."""
-    if re.search(r"\b(compare|comparison|difference|differences|differ|similarities|distinguish|versus|vs\.?|more effective|strongest)\b", question, re.I):
+    if re.search(r"\b(compare|comparison|difference|differences|differ|different|similarities|conflict\w*|disagree\w*|contradict\w*|inconsistent|distinguish|versus|vs\.?|more effective|strongest)\b", question, re.I):
         return "comparison"
     if re.search(r"\bhow\b.*\b(?:evaluat\w*|test\w*|assess\w*)\b", question, re.I):
         return "evaluation_plan"

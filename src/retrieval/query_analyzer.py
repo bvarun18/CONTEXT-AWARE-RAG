@@ -143,7 +143,8 @@ def _identify_intent(query: str) -> str:
     normalized = normalize_query_text(query).casefold().strip()
 
     if re.search(
-        r"\b(compare|comparison|difference|differences|differ|similarities|"
+        r"\b(compare|comparison|difference|differences|differ|different|similarities|"
+        r"conflict\w*|disagree\w*|contradict\w*|inconsistent|"
         r"distinguish|versus|vs\.?|more effective|strongest evidence)\b",
         normalized,
     ):

@@ -265,6 +265,7 @@ def test_is_document_level_query_distinguishes_files_from_concepts():
     assert is_document_level_query("Identify the similarities and differences between the proposed architectures.") is True
     assert is_document_level_query("Which paper provides the strongest evidence for improving retrieval performance?") is True
     assert is_document_level_query("Which research paper proposes a more effective approach, and what evidence supports the comparison?") is True
+    assert is_document_level_query("Compare research paper5.pdf and research paper6.pdf") is True
 
 
 def test_18_question_intents_and_facets():

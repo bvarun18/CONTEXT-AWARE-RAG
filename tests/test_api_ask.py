@@ -301,3 +301,31 @@ def test_delete_single_document_keeps_other_uploads(monkeypatch, tmp_path):
     assert (uploads / id_b).exists()
     remaining = json.loads(registry.read_text(encoding="utf-8"))
     assert [doc["upload_id"] for doc in remaining] == [id_b]
+
+
+def test_compound_query_carries_subject_into_pronoun_facet(monkeypatch):
+    import src.api as api
+
+    docs = [{"upload_id": "a" * 32}, {"upload_id": "b" * 32}]
+    monkeypatch.setattr(api, "list_documents", lambda: docs)
+    seen_queries = []
+
+    def fake_retrieve(**kwargs):
+        seen_queries.append(kwargs["query"])
+        return [{
+            "chunk_id": f"c-{len(seen_queries)}",
+            "upload_id": "a" * 32,
+            "file_name": "research paper5.pdf",
+            "section_heading": "4 The WikiEval Dataset",
+            "text": "Ragas uses WikiEval dataset.",
+        }]
+
+    monkeypatch.setattr(api, "retrieve_from_collection", fake_retrieve)
+    monkeypatch.setattr(api, "generate_answer", lambda question, **kwargs: {"answer": "ok"})
+    api.ask(api.AskRequest(
+        question="What is Ragas and what dataset does it use?",
+        selected_upload_ids=["a" * 32, "b" * 32],
+        top_k=4,
+    ))
+    assert len(seen_queries) == 2
+    assert "ragas" in seen_queries[1].casefold()

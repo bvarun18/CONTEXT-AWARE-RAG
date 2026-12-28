@@ -45,6 +45,10 @@ def test_generate_answer_preserves_source_metadata(sample_chunk):
             "src.generation.answer_generator._verify_citation_support",
             return_value=True,
         ),
+        patch(
+            "src.generation.answer_generator._verify_question_coverage",
+            return_value=True,
+        ),
     ):
         result = generate_answer("What is RAG?")
 
@@ -103,6 +107,10 @@ def test_model_receives_evidence_and_citation_id(sample_chunk):
             "src.generation.answer_generator._verify_citation_support",
             return_value=True,
         ),
+        patch(
+            "src.generation.answer_generator._verify_question_coverage",
+            return_value=True,
+        ),
     ):
         generate_answer("What is RAG?")
 
@@ -137,6 +145,10 @@ def test_missing_page_and_section_are_supported():
         ),
         patch(
             "src.generation.answer_generator._verify_citation_support",
+            return_value=True,
+        ),
+        patch(
+            "src.generation.answer_generator._verify_question_coverage",
             return_value=True,
         ),
     ):
@@ -398,6 +410,7 @@ def test_ranked_passages_use_configured_model(sample_chunk):
     with (
         patch("src.generation.answer_generator._call_ollama", return_value="RAG combines retrieval and generation [1].") as generate,
         patch("src.generation.answer_generator._verify_citation_support", return_value=True) as verify,
+        patch("src.generation.answer_generator._verify_question_coverage", return_value=True),
     ):
         result = generate_answer("What is RAG?", retrieved_chunks=[sample_chunk],
                                  model="answer-model", verifier_model="evidence-model")
@@ -411,6 +424,7 @@ def test_only_cited_passages_are_returned(sample_chunk):
     with (
         patch("src.generation.answer_generator._call_ollama", return_value="RAG combines retrieval and generation [1]."),
         patch("src.generation.answer_generator._verify_citation_support", return_value=True),
+        patch("src.generation.answer_generator._verify_question_coverage", return_value=True),
     ):
         result = generate_answer("What is RAG?", retrieved_chunks=[sample_chunk, other])
     assert [source["citation_id"] for source in result["sources"]] == [1]
@@ -486,7 +500,9 @@ def test_failed_verification_retries_with_feedback():
                side_effect=["The system uses semantic search [1].",
                             "The system uses BM25 for lexical retrieval [1]."]) as generate, \
          patch("src.generation.answer_generator._verify_citation_support",
-               side_effect=[False, True]):
+               side_effect=[False, True]), \
+         patch("src.generation.answer_generator._verify_question_coverage",
+               return_value=True):
         result = generate_answer("How does the system retrieve?", retrieved_chunks=chunks)
     assert result["answer_verified"]
     assert "BM25" in result["answer"]
@@ -650,6 +666,8 @@ def test_partial_verification_keeps_verified_bullets(sample_chunk):
         "- It was trained on Mars [1]."
     )
     def fake_ollama(prompt, **kwargs):
+        if "VERDICT: COMPLETE" in prompt:
+            return "COMPLETE"
         if "Mars" in prompt:
             return "UNSUPPORTED"
         if "Check whether the cited text supports" in prompt:
@@ -700,6 +718,8 @@ def test_comparison_enforces_all_documents_covered():
 
     def fake_ollama(prompt, **kwargs):
         calls.append(prompt)
+        if "VERDICT: COMPLETE" in prompt:
+            return "COMPLETE"
         if "Check whether the cited text supports" in prompt:
             return "VERDICT: SUPPORTED"
         if "Missing comparison document(s): paper6.pdf" in prompt:
@@ -815,6 +835,8 @@ def test_cleanup_removes_repair_preamble_and_orphan_headings():
     ]
 
     def fake_ollama(prompt, **kwargs):
+        if "VERDICT: COMPLETE" in prompt:
+            return "COMPLETE"
         if "Check whether the cited text supports" in prompt:
             return "VERDICT: SUPPORTED"
         return (
@@ -1174,3 +1196,218 @@ def test_clean_excerpt_sentences_skips_html_chrome():
     )
     cleaned = _clean_excerpt_sentences(raw, 4)
     assert cleaned == ["We introduce a dual-encoder framework for dense passage retrieval."]
+
+
+def test_unrelated_chatgpt_questions_abstain_without_summarizing_rag_project():
+    rag_doc = [
+        {
+            "file_name": "firstreview2.docx",
+            "section_heading": "ABSTRACT",
+            "page_numbers": [],
+            "text": (
+                "The proposed Context-Aware RAG System with Dynamic Document Chunking "
+                "uses dense embeddings, BM25 lexical retrieval, and reranking."
+            ),
+        }
+    ]
+    for q in ("Give about ChatGPT", "give about chatgpt", "When was ChatGPT invented?"):
+        with patch("src.generation.answer_generator._call_ollama") as mock_llm:
+            result = generate_answer(q, top_k=3, retrieved_chunks=rag_doc)
+        mock_llm.assert_not_called()
+        assert result["answer"] == INSUFFICIENT_EVIDENCE
+        assert result["answer_verified"] is False
+        assert result["grounded"] is False
+        assert result["verification_status"] == "abstained"
+        assert any(s.casefold() == "chatgpt" for s in result["missing_subjects"])
+
+
+def test_partial_comparison_with_missing_subject_acknowledges_limitation():
+    rag_doc = [
+        {
+            "file_name": "firstreview2.docx",
+            "section_heading": "METHODOLOGY",
+            "page_numbers": [],
+            "text": (
+                "The proposed system performs hybrid retrieval using dense embeddings "
+                "and BM25, followed by reranking and LLM-based grounded answer generation."
+            ),
+        }
+    ]
+
+    def fake_ollama(prompt, **kwargs):
+        if "Check whether the cited text supports" in prompt:
+            return "Faithful.\n\nVERDICT: SUPPORTED"
+        return (
+            "- ChatGPT and the proposed system differ in retrieval [1].\n"
+            "- The proposed system performs hybrid retrieval using dense embeddings and BM25 [1]."
+        )
+
+    for q in ("How is ChatGPT different from this?", "is chatgpt differ from this"):
+        with patch("src.generation.answer_generator._call_ollama", side_effect=fake_ollama):
+            result = generate_answer(q, top_k=3, retrieved_chunks=rag_doc)
+        assert result["verification_status"] == "partial"
+        assert result["generation_status"] == "partial_comparison"
+        assert result["answer_verified"] is False
+        assert result["grounded"] is True
+        assert "hybrid retrieval" in result["answer"]
+        assert "do not contain evidence about" in result["answer"]
+        assert "chatgpt" in result["answer"].casefold()
+        # Must NOT emit a fabricated comparison claim naming ChatGPT as a bullet fact.
+        assert "ChatGPT and the proposed system differ" not in result["answer"]
+        assert [s["file_name"] for s in result["sources"]] == ["firstreview2.docx"]
+
+
+def test_single_part_coverage_verifier_runs_and_blocks_bypasses():
+    from src.generation.answer_generator import _verify_question_coverage
+
+    with patch("src.generation.answer_generator._call_ollama", return_value="INCOMPLETE") as mock_llm:
+        assert _verify_question_coverage(
+            "Give about something unrelated",
+            "This project uses dynamic document chunking [1].",
+            "llama3.2:3b",
+            "http://127.0.0.1:11434",
+        ) is False
+    assert mock_llm.call_count == 1
+
+    rag_doc = [
+        {
+            "file_name": "firstreview2.docx",
+            "section_heading": "ABSTRACT",
+            "text": "The proposed system uses dynamic document chunking and hybrid retrieval.",
+        }
+    ]
+
+    def always_incomplete(prompt, **kwargs):
+        if "VERDICT: COMPLETE" in prompt:
+            return "INCOMPLETE"
+        if "Check whether the cited text supports" in prompt:
+            return "VERDICT: SUPPORTED"
+        return "- The proposed system uses dynamic document chunking [1]."
+
+    # Even though every factual claim IS supported, failed coverage must NOT
+    # be marked Verified by the repair or fallback paths (nor dump an unrelated summary).
+    with patch("src.generation.answer_generator._call_ollama", side_effect=always_incomplete):
+        result = generate_answer(
+            "What are the author's hobbies?",
+            top_k=1,
+            retrieved_chunks=rag_doc,
+        )
+    assert result["answer_verified"] is False
+    assert result["grounded"] is False
+    assert result["verification_status"] == "abstained"
+    assert result["answer"] == INSUFFICIENT_EVIDENCE
+
+
+def test_ungrounded_proper_noun_not_excused_by_question_text():
+    from src.generation.answer_generator import _ungrounded_proper_nouns
+
+    sources = [
+        {
+            "citation_id": 1,
+            "file_name": "firstreview2.docx",
+            "text": "The proposed system uses hybrid retrieval and reranking.",
+        }
+    ]
+    missing = _ungrounded_proper_nouns(
+        "The proposed system differs from ChatGPT in retrieval [1].",
+        sources,
+        question="is ChatGPT different from this",
+    )
+    assert "ChatGPT" in missing
+    missing_cap = _ungrounded_proper_nouns(
+        "The proposed system differs from Openai in retrieval [1].",
+        sources,
+        question="is Openai different from this",
+    )
+    assert "Openai" in missing_cap
+
+
+def test_valid_project_questions_pass_with_citations():
+    rag_doc = [
+        {
+            "file_name": "firstreview2.docx",
+            "section_heading": "ABSTRACT",
+            "text": (
+                "The aim of this project is to design a Context-Aware RAG System "
+                "using dense embeddings, BM25 lexical retrieval, and reranking."
+            ),
+        }
+    ]
+
+    def fake_ollama(prompt, **kwargs):
+        if "VERDICT: COMPLETE" in prompt:
+            return "COMPLETE"
+        if "Check whether the cited text supports" in prompt:
+            return "VERDICT: SUPPORTED"
+        return "- The proposed project uses dense embeddings, BM25, and reranking [1]."
+
+    with patch("src.generation.answer_generator._call_ollama", side_effect=fake_ollama):
+        res = generate_answer(
+            "Which technologies are proposed?",
+            top_k=1,
+            retrieved_chunks=rag_doc,
+        )
+    assert res["answer_verified"] is True
+    assert res["verification_status"] == "verified"
+    assert [s["file_name"] for s in res["sources"]] == ["firstreview2.docx"]
+
+
+def test_multi_doc_conflict_prompt_requests_disagreement_with_citations():
+    chunks = [
+        {
+            "file_name": "paper_a.pdf",
+            "section_heading": "Results",
+            "text": "Joint training achieves 45% accuracy on open QA.",
+        },
+        {
+            "file_name": "paper_b.pdf",
+            "section_heading": "Results",
+            "text": "Pipeline training outperforms joint training with 50% accuracy.",
+        },
+        {
+            "file_name": "paper_c.pdf",
+            "section_heading": "Results",
+            "text": "Dense retrieval outperforms BM25 by 10%.",
+        },
+    ]
+    seen_synth_prompts = []
+
+    def fake_ollama(prompt, **kwargs):
+        if "conflicting claims/numbers" in prompt:
+            seen_synth_prompts.append(prompt)
+            return "- paper_a.pdf favors joint training (45%) while paper_b.pdf favors pipeline training (50%) [1, 2]."
+        if "Check whether the cited text supports" in prompt:
+            return "Faithful.\n\nVERDICT: SUPPORTED"
+        if "ONLY paper_a.pdf" in prompt:
+            return "- Joint training achieves 45% accuracy [1]."
+        if "ONLY paper_b.pdf" in prompt:
+            return "- Pipeline training outperforms joint training with 50% accuracy [2]."
+        if "ONLY paper_c.pdf" in prompt:
+            return "- Dense retrieval outperforms BM25 by 10% [3]."
+        raise AssertionError(f"Unexpected prompt: {prompt[:120]}")
+
+    with patch("src.generation.answer_generator._call_ollama", side_effect=fake_ollama):
+        res = generate_answer(
+            "Identify any conflicting findings across the uploaded papers.",
+            top_k=3,
+            retrieved_chunks=chunks,
+        )
+    assert res["verification_status"] == "verified"
+    assert seen_synth_prompts and "conflicting" in seen_synth_prompts[0].casefold()
+    assert "**Cross-document summary:**" in res["answer"]
+
+
+def test_section_excerpts_never_substitutes_wrong_subject():
+    from src.generation.answer_generator import _section_excerpts
+
+    wrong_source = {
+        "citation_id": 1,
+        "file_name": "research paper6.pdf",
+        "section_heading": "4.1 TASKS AND DATASETS",
+        "text": "We conduct evaluations of SELF-RAG on PopQA and PubHealth.",
+    }
+    assert _section_excerpts(
+        "What is Ragas and what dataset does it use?",
+        [wrong_source],
+        "llama3.2:3b",
+    ) is None

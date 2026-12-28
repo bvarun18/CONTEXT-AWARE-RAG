@@ -351,8 +351,23 @@ def ask(request: AskRequest):
                             merged_doc_pool.append(chunk)
                 pools.append(merged_doc_pool)
         else:
-            for facet in facets:
+            # Carry the primary facet's named subject into pronoun follow-on facets
+            # (e.g. "What is Ragas and what dataset does it use?" -> "Ragas what dataset does it use")
+            # so retrieval for the second part stays anchored to the same document.
+            primary_subjects: list[str] = []
+            if len(facets) > 1:
+                from src.generation.answer_generator import _extract_question_subjects
+                primary_subjects = _extract_question_subjects(facets[0])
+
+            for facet_idx, facet in enumerate(facets):
                 query = facet
+                if facet_idx > 0 and primary_subjects and re.search(r"\b(?:it|its|they|their|them|this|that)\b", facet, re.I):
+                    missing_in_facet = [
+                        s for s in primary_subjects
+                        if not re.search(rf"\b{re.escape(s)}\b", facet, re.I)
+                    ]
+                    if missing_in_facet:
+                        query = f"{' '.join(missing_in_facet)} {query}"
                 if any(
                     term in facet.lower()
                     for term in (

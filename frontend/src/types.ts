@@ -72,6 +72,7 @@ export interface AskResponse {
   verification_status?: string
   fallback_files?: string[]
   skipped_files?: string[]
+  missing_subjects?: string[]
   unanswered_parts?: string[]
   retrieved_sources?: Source[]
   answer_verified: boolean

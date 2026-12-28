@@ -498,7 +498,7 @@ def _ungrounded_proper_nouns(
     if not cleaned:
         return []
 
-    reference_parts = [question]
+    reference_parts = []
     for src in cited_sources:
         reference_parts.append(str(src.get("text") or ""))
         reference_parts.append(str(src.get("file_name") or ""))
@@ -508,20 +508,26 @@ def _ungrounded_proper_nouns(
     ref_words = set(re.findall(r"[a-z0-9]+", ref_text))
     ref_compact = re.sub(r"[^a-z0-9]+", "", ref_text)
 
-    # Identify tokens that appear mid-sentence (not right after start or sentence/colon break).
+    # Identify proper nouns and mixed-case named entities (e.g., Sri, Mungaonda, ChatGPT, LangChain)
+    # absent from the cited source text (never excused just because they appeared in the question).
     missing: list[str] = []
     seen: set[str] = set()
-    for match in re.finditer(r"(?<![A-Za-z0-9])[A-Z][a-z]{2,}\b", cleaned):
+    for match in re.finditer(
+        r"(?<![A-Za-z0-9])(?:[A-Z][a-z]{2,}|[A-Za-z]+[A-Z][A-Za-z0-9]*)\b",
+        cleaned,
+    ):
         start = match.start()
-        if start == 0:
-            continue
-        before = cleaned[:start].rstrip()
-        if not before or before[-1] in ".!?;\n(":
-            continue
+        word = match.group(0)
+        is_mixed_case = bool(re.search(r"[a-z][A-Z]", word))
+        if not is_mixed_case:
+            if start == 0:
+                continue
+            before = cleaned[:start].rstrip()
+            if not before or before[-1] in ".!?;\n(":
+                continue
         # Skip degree/abbreviation fragments like "B.Tech" where a single letter + dot precedes.
         if re.search(r"\b[A-Za-z]\.$", cleaned[:start]):
             continue
-        word = match.group(0)
         low = word.casefold()
         if low in seen or low in _COMMON_CAPITALIZED_WORDS:
             continue
@@ -1100,11 +1106,12 @@ def _generate_multi_doc_comparison(
     answer_text = "\n\n".join(sections_out)
 
     # For cross-document synthesis questions (common problems/techniques,
-    # similarities/differences, research gaps, stronger evidence), add a short
-    # grounded summary citing ONLY the already-verified per-document facts.
+    # similarities/differences, conflicts, research gaps, stronger evidence),
+    # add a short grounded summary citing ONLY the already-verified per-document facts.
     wants_synthesis = bool(
         re.search(
-            r"\b(common|similarities|differences|differ|more effective|strongest|"
+            r"\b(common|similarities|differences|differ|different|conflict\w*|disagree\w*|"
+            r"contradict\w*|inconsistent|more effective|strongest|"
             r"which\s+(?:research\s+)?paper|research\s+gaps?|across)\b",
             question,
             re.I,
@@ -1119,14 +1126,15 @@ def _generate_multi_doc_comparison(
             f"Question: {question}\n\n"
             f"Source citation mapping: {id_map_text}\n\n"
             "Using ONLY the verified per-document summaries below, write 2-3 concise bullet points "
-            "directly answering the cross-document question (common themes, key differences, or which "
+            "directly answering the cross-document question (common themes, key differences, conflicting claims/numbers if any, or which "
             "paper provides stronger evidence based ONLY on the metrics/facts stated below).\n"
             "Rules:\n"
             "1. Each bullet MUST compare or connect at least 2 different papers from the summaries below (naming each exact file name).\n"
             "2. End EVERY bullet with the EXACT matching citation number(s) from the mapping above (e.g., [1], [2]).\n"
             "3. NEVER cite a paper's number unless that paper is explicitly named and supported in the bullet.\n"
             "4. Do NOT add any facts not present in the summaries below.\n"
-            "5. Return only the bullet points.\n\n"
+            "5. If two documents state conflicting numbers or conclusions on the same point, explicitly note the disagreement and cite both.\n"
+            "6. Return only the bullet points.\n\n"
             f"Verified summaries:\n{answer_text}\n\nSummary bullets:"
         )
         try:
@@ -1273,29 +1281,307 @@ def _build_prompt(
         "Excerpts:\n" + "\n\n".join(evidence) + "\n\nAnswer:"
     )
 
+_GENERIC_SUBJECT_WORDS = {
+    "a", "an", "the", "this", "that", "these", "those", "it", "its", "they",
+    "them", "their", "he", "she", "his", "her", "we", "our", "you", "your",
+    "i", "me", "my", "who", "what", "when", "where", "why", "how", "which",
+    "is", "are", "was", "were", "be", "been", "being", "do", "does", "did",
+    "has", "have", "had", "can", "could", "will", "would", "should", "may",
+    "might", "and", "or", "but", "not", "no", "in", "on", "at", "of", "to",
+    "for", "from", "with", "by", "as", "into", "about", "over", "under",
+    "between", "among", "across", "than", "then", "also", "more", "most",
+    "give", "tell", "show", "explain", "describe", "define", "list", "name",
+    "summarize", "summary", "outline", "identify", "compare", "comparison",
+    "difference", "differences", "differ", "different", "similarities",
+    "similarity", "similar", "distinguish", "versus", "vs", "same", "common",
+    "both", "all", "each", "every", "any", "some", "many", "much", "other",
+    "another", "such", "only", "just", "very", "here", "there", "please",
+    "project", "projects", "paper", "papers", "document", "documents", "doc",
+    "docs", "file", "files", "study", "studies", "report", "reports",
+    "article", "articles", "work", "works", "research", "system", "systems",
+    "model", "models", "method", "methods", "methodology", "methodologies",
+    "approach", "approaches", "framework", "frameworks", "architecture",
+    "architectures", "technique", "techniques", "technology", "technologies",
+    "tool", "tools", "dataset", "datasets", "benchmark", "benchmarks",
+    "metric", "metrics", "result", "results", "finding", "findings",
+    "outcome", "outcomes", "conclusion", "conclusions", "limitation",
+    "limitations", "gap", "gaps", "problem", "problems", "issue", "issues",
+    "challenge", "challenges", "objective", "objectives", "aim", "aims",
+    "goal", "goals", "purpose", "purposes", "contribution", "contributions",
+    "overview", "introduction", "abstract", "future", "scope", "enhancement",
+    "enhancements", "improvement", "improvements", "proposed", "existing",
+    "traditional", "conventional", "prior", "previous", "current", "new",
+    "main", "major", "key", "best", "better", "strongest", "effective",
+    "selected", "uploaded", "given", "available", "provided", "mentioned",
+    "used", "use", "using", "invented", "created", "built", "developed",
+    "founded", "released", "made", "designed", "evaluated", "trained",
+    "tested", "studied", "discussed", "covered", "addressed", "solved",
+    "solve", "step", "steps", "way", "ways", "reason", "reasons", "meaning",
+    "info", "information", "detail", "details", "evidence", "performance",
+    "accuracy", "quality", "skills", "skill", "education", "college",
+    "school", "university", "profile", "author", "authors", "student",
+    "person", "individual", "user", "users", "module", "modules",
+    "component", "components", "pipeline", "pipelines", "process",
+    "procedure", "workflow", "evaluation", "analysis", "experiment",
+    "experiments", "experimental", "setup", "plan", "data", "text",
+    "answer", "answers", "question", "questions", "context", "query",
+    "queries", "retrieval", "generation", "augmentation", "chunking",
+    "chunk", "chunks", "embedding", "embeddings", "reranking", "rerank",
+    "hybrid", "dense", "sparse", "lexical", "semantic", "dynamic",
+    "conflict", "conflicts", "conflicting", "disagree", "disagreement",
+    "contradict", "contradiction", "inconsistent", "multiple", "several",
+}
+
+_SELF_DOC_REFERENCE_RE = re.compile(
+    r"\b(?:this|the|our|my|uploaded|selected|given|provided|attached)\s+"
+    r"(?:project|paper|document|doc|file|study|report|system|model|framework|work|proposal|research|one|method|approach)\b"
+    r"|\bfrom\s+this\b|\bdiffer\s+from\s+this\b|\bdifferent\s+from\s+this\b"
+    r"|\bthis\b(?:\s+one)?[.?!]*$|\bit\b",
+    re.I,
+)
+
+
+def _has_self_reference(question: str) -> bool:
+    """Return True when the question points to the uploaded document/project itself."""
+    return bool(_SELF_DOC_REFERENCE_RE.search(question))
+
+
+def _extract_question_subjects(question: str) -> list[str]:
+    """Extract explicit named or topical subjects targeted by a user question."""
+    cleaned = question.strip()
+    if not cleaned:
+        return []
+
+    found: list[str] = []
+    seen: set[str] = set()
+
+    def _add(raw_token: str) -> None:
+        tok = raw_token.strip(".,;:?!\"'()[]{}")
+        if not tok:
+            return
+        low = tok.casefold()
+        if len(low) < 2 or low in _GENERIC_SUBJECT_WORDS:
+            return
+        # Ignore bare integers or year tokens unless attached to a name (e.g. GPT-4).
+        if re.fullmatch(r"\d+", low):
+            return
+        if low in seen:
+            return
+        seen.add(low)
+        found.append(tok)
+
+    # 1. Mixed-case/camelCase/hyphenated/versioned tokens anywhere (e.g., ChatGPT, GraphRAG, GPT-4, SELF-RAG).
+    for match in re.finditer(r"\b[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+\b|\b[A-Za-z]+[A-Z][A-Za-z0-9]*\b", cleaned):
+        _add(match.group(0))
+
+    # 2. Explicit target phrases (even in all lowercase, e.g. "give about chatgpt", "is chatgpt differ from this").
+    phrase_patterns = [
+        r"\b(?:give|tell\s+me|explain|describe|define|info(?:rmation)?)\s+(?:about|on|regarding)\s+([a-z0-9][a-z0-9._+-]*(?:\s+[a-z0-9][a-z0-9._+-]*)?)",
+        r"\b(?:when|where|who|how)\s+(?:was|were|is|are|did)\s+([a-z0-9][a-z0-9._+-]*)\b",
+        r"\b(?:is|are)\s+([a-z0-9][a-z0-9._+-]*)\s+(?:differ(?:ent|s)?|similar|better|worse)\b",
+        r"\b(?:differ(?:ent|s)?|compare|distinguish)\s+(?:from|with|to|between)\s+([a-z0-9][a-z0-9._+-]*)\b",
+        r"\b([a-z0-9][a-z0-9._+-]*)\s+(?:vs\.?|versus)\s+([a-z0-9][a-z0-9._+-]*)\b",
+        r"\bbetween\s+([a-z0-9][a-z0-9._+-]*)\s+and\s+([a-z0-9][a-z0-9._+-]*)\b",
+        r"\b(?:what\s+(?:is|are|was|were)|about)\s+([a-z0-9][a-z0-9._+-]*)\b",
+    ]
+    for pat in phrase_patterns:
+        for match in re.finditer(pat, cleaned, re.I):
+            for group in match.groups():
+                if not group:
+                    continue
+                for piece in group.split():
+                    _add(piece)
+
+    # 3. Mid-sentence capitalized proper nouns / acronyms (skip index 0).
+    for match in re.finditer(r"(?<![A-Za-z0-9])[A-Z][A-Za-z0-9]{1,}\b", cleaned):
+        if match.start() == 0:
+            continue
+        before = cleaned[:match.start()].rstrip()
+        if not before or before[-1] in ".!?":
+            continue
+        _add(match.group(0))
+
+    return found
+
+
+def _subject_in_sources(subject: str, sources: list[dict]) -> bool:
+    """Check whether a subject token appears in any retrieved source chunk or metadata."""
+    target = subject.casefold()
+    compact_target = re.sub(r"[^a-z0-9]+", "", target)
+    for src in sources:
+        haystack = " ".join([
+            str(src.get("text") or ""),
+            str(src.get("file_name") or ""),
+            str(src.get("section_heading") or ""),
+            " ".join(str(s) for s in (src.get("sections") or [])),
+        ]).casefold()
+        if re.search(rf"(?<![a-z0-9]){re.escape(target)}(?![a-z0-9])", haystack):
+            return True
+        if len(compact_target) >= 4:
+            # Handle hyphen/space variations like "self-rag" vs "selfrag".
+            compact_haystack = re.sub(r"[^a-z0-9]+", "", haystack)
+            if compact_target in compact_haystack:
+                return True
+    return False
+
+
+def _missing_question_subjects(question: str, sources: list[dict]) -> list[str]:
+    """Return explicit named/topical subjects from the question absent from all sources."""
+    subjects = _extract_question_subjects(question)
+    if not subjects:
+        return []
+    return [subj for subj in subjects if not _subject_in_sources(subj, sources)]
+
+
+def _generate_partial_comparison(
+    question: str,
+    sources: list[dict],
+    missing_subjects: list[str],
+    model: str,
+    verifier_model: str,
+    ollama_url: str,
+) -> dict:
+    """Answer only the documented side of a comparison and state what is missing."""
+    missing_list = ", ".join(missing_subjects)
+    max_source_id = len(sources)
+    ids = {src["citation_id"] for src in sources}
+    evidence = "\n\n".join(
+        f"[{src['citation_id']}] {src.get('file_name') or 'Unknown source'} "
+        f"(pages {src.get('page_numbers')}; sections {', '.join(src.get('sections') or [])})\n"
+        f"{_sanitize_excerpt_citations(src['text'], max_source_id)}"
+        for src in sources
+    )
+    partial_prompt = (
+        f"The user asked: {question}\n\n"
+        f"The excerpts below do NOT contain information about: {missing_list}.\n"
+        "Rules:\n"
+        "1. Summarize ONLY what the excerpts state about the documented project/system/approach (in 2-4 concise bullet points).\n"
+        f"2. Put ONLY the matching excerpt number ([1] to [{max_source_id}]) in square brackets at the end of EVERY bullet.\n"
+        f"3. Do NOT mention {missing_list} in the bullets and do NOT guess or invent comparisons.\n"
+        "4. Do NOT use outside knowledge.\n"
+        "5. Return only the bullet points.\n\n"
+        f"Excerpts:\n{evidence}\n\nBullets:"
+    )
+    supported_body = ""
+    try:
+        draft = _clean_generated_answer(
+            _call_ollama(
+                prompt=partial_prompt,
+                model=model,
+                base_url=ollama_url,
+                num_predict=260,
+            ),
+            question,
+        )
+        if draft and not _is_explicit_abstention(draft):
+            draft = _remove_duplicate_sentences(draft)
+            lines = [
+                line.strip()
+                for line in draft.splitlines()
+                if line.strip()
+                and not _is_heading_only(line)
+                and _application_citation_groups(line, ids)
+                and not any(
+                    re.search(rf"(?<![a-z0-9]){re.escape(ms.casefold())}(?![a-z0-9])", line.casefold())
+                    for ms in missing_subjects
+                )
+            ]
+            if lines:
+                candidate = "\n".join(
+                    line if re.match(r"^(?:[-*+•]|\d+\.)\s+", line) else f"- {line}"
+                    for line in lines
+                )
+                feedback: list[str] = []
+                if _verify_citation_support(
+                    candidate, sources, model=verifier_model, ollama_url=ollama_url,
+                    feedback=feedback, question=question,
+                ):
+                    supported_body = candidate
+                else:
+                    filtered = _remove_rejected_sentences(candidate, feedback)
+                    if filtered and _validate_citations(filtered, ids):
+                        supported_body = filtered
+    except RuntimeError:
+        supported_body = ""
+
+    if not supported_body:
+        # Use direct clean sentences from the documented source(s) as the supported portion.
+        fallback_lines = []
+        used_fallback_ids: set[int] = set()
+        for src in sources[:2]:
+            chosen = _clean_excerpt_sentences(src.get("text") or "", max_source_id)[:2]
+            for sent in chosen:
+                fallback_lines.append(f"- {sent} [{src['citation_id']}]")
+                used_fallback_ids.add(src["citation_id"])
+        supported_body = "\n".join(fallback_lines)
+
+    note = (
+        f"Note: The uploaded document(s) do not contain evidence about {missing_list}, "
+        "so a complete comparison cannot be made."
+    )
+    answer = f"{supported_body}\n\n{note}" if supported_body else note
+    cited = {i for grp in _application_citation_groups(supported_body, ids) for i in grp}
+    return {
+        "question": question,
+        "answer": answer,
+        "sources": [src for src in sources if src["citation_id"] in cited],
+        "model": model,
+        "grounded": bool(cited),
+        "answer_verified": False,
+        "verification_status": "partial",
+        "generation_status": "partial_comparison",
+        "missing_subjects": missing_subjects,
+        "unanswered_parts": missing_subjects,
+    }
+
+
 def _verify_question_coverage(
     question: str, answer: str, model: str, ollama_url: str,
 ) -> bool:
-    """Check that a cited answer addresses every explicit question part."""
+    """Check that a cited answer actually addresses the question and every requested part."""
     from src.retrieval.evidence_selection import evidence_intent, question_facets
     facets = question_facets(question)
-    if len(facets) < 2:
-        return True
-    parts = "\n".join(f"{i}. {part}" for i, part in enumerate(facets, 1))
     intents = {evidence_intent(part) for part in facets}
     extra_rules = []
     if "existing" in intents:
         extra_rules.append("A discussion of a proposed solution does not explain the existing problem.")
     if "future" in intents:
         extra_rules.append("Future work must be addressed separately when requested.")
+    if "comparison" in intents:
+        extra_rules.append(
+            "For a comparison, the answer must cover EACH compared subject/document with grounded evidence; "
+            "if one compared subject is missing or unsupported, reply INCOMPLETE."
+        )
     rules_text = (" " + " ".join(extra_rules)) if extra_rules else ""
+
+    if len(facets) < 2:
+        prompt = (
+            "Check whether the answer directly and relevantly addresses the user's question "
+            "(including the specific subject or entity requested). "
+            "It does NOT need to include every detail from the document; mark COMPLETE if it "
+            "answers what was asked about the right subject. "
+            "Mark INCOMPLETE if it talks about a different subject, substitutes a generic document "
+            "summary for an unanswered question, or omits the requested fact. "
+            f"{rules_text}\n\n"
+            "First write one short sentence explaining why, then on the final line write exactly one of:\n"
+            "VERDICT: COMPLETE\n"
+            "VERDICT: INCOMPLETE\n\n"
+            f"Question: {question}\n\nAnswer:\n{answer}"
+        )
+    else:
+        parts = "\n".join(f"{i}. {part}" for i, part in enumerate(facets, 1))
+        prompt = (
+            "Check whether the answer addresses every requested part of the question "
+            "(it does NOT need to include every extra detail or metric from the source). "
+            f"{rules_text}\n\n"
+            "First write one short sentence explaining why, then on the final line write exactly one of:\n"
+            "VERDICT: COMPLETE\n"
+            "VERDICT: INCOMPLETE\n\n"
+            f"Full question: {question}\nRequested parts:\n{parts}\n\nAnswer:\n{answer}"
+        )
     verdict = _call_ollama(
-        prompt=(
-            "Check whether the answer addresses every requested part below."
-            f"{rules_text} Answer with ONLY the single word COMPLETE or INCOMPLETE.\n\n"
-            f"Requested parts:\n{parts}\n\nAnswer:\n{answer}"
-        ),
-        model=model, base_url=ollama_url, num_predict=20,
+        prompt=prompt,
+        model=model, base_url=ollama_url, num_predict=80,
     ).strip().upper()
     print(f"COVERAGE VERIFIER: {verdict!r}")
     return _parse_verifier_verdict(verdict, ("COMPLETE", "INCOMPLETE")) == "COMPLETE"
@@ -1383,6 +1669,14 @@ def _section_excerpts(question: str, sources: list[dict], model: str) -> dict | 
         "methods": "Methods and proposed approach",
         "overview": "Document overview",
     }
+    question_subjects = _extract_question_subjects(question)
+    eligible_sources = (
+        [src for src in sources if any(_subject_in_sources(subj, [src]) for subj in question_subjects)]
+        if question_subjects
+        else sources
+    )
+    if question_subjects and not eligible_sources:
+        return None
     quotes, used, seen, missing = [], [], set(), []
     for facet in question_facets(question):
         intent = evidence_intent(facet)
@@ -1393,7 +1687,7 @@ def _section_excerpts(question: str, sources: list[dict], model: str) -> dict | 
         if intent == "overview" and re.search(r"\bobjectives?\b", facet, re.I):
             headings = ("objectives", "abstract", "introduction", "conclusion")
         ranked = []
-        for source in sources:
+        for source in eligible_sources:
             if source.get("citation_id") in seen:
                 continue
             heading = str(source.get("section_heading") or "").lower()
@@ -1668,7 +1962,7 @@ def generate_answer(
                 "sources": [], "model": model, "grounded": False,
                 "answer_verified": False, "verification_status": "no_evidence"}
     sources = [_build_source(chunk, i) for i, chunk in enumerate(chunks, 1)]
-    from src.retrieval.evidence_selection import is_document_level_query
+    from src.retrieval.evidence_selection import evidence_intent, is_document_level_query
     distinct_files = {
         (src.get("file_name") or "").strip()
         for src in sources
@@ -1682,6 +1976,37 @@ def generate_answer(
             verifier_model=verifier_model,
             ollama_url=ollama_url,
         )
+
+    # Check whether named/topical subjects requested by the user actually exist
+    # in the retrieved evidence before generating an answer.
+    missing_subjects = _missing_question_subjects(question, sources)
+    if missing_subjects:
+        subjects = _extract_question_subjects(question)
+        has_documented_subject = (
+            _has_self_reference(question)
+            or any(subj not in missing_subjects for subj in subjects)
+        )
+        if evidence_intent(question) == "comparison" and has_documented_subject:
+            return _generate_partial_comparison(
+                question=question,
+                sources=sources,
+                missing_subjects=missing_subjects,
+                model=model,
+                verifier_model=verifier_model,
+                ollama_url=ollama_url,
+            )
+        return {
+            "question": question,
+            "answer": INSUFFICIENT_EVIDENCE,
+            "sources": [],
+            "retrieved_sources": sources,
+            "model": model,
+            "grounded": False,
+            "answer_verified": False,
+            "verification_status": "abstained",
+            "missing_subjects": missing_subjects,
+        }
+
     prompt = _build_prompt(question, chunks, information_requirements)
     try:
         answer = _clean_generated_answer(
@@ -1779,6 +2104,7 @@ def generate_answer(
 
     verified = False
     claims_verified = False
+    coverage_verified = False
     if not _is_explicit_abstention(answer) and _validate_citations(answer, ids):
         feedback = []
         try:
@@ -1800,9 +2126,14 @@ def generate_answer(
                     f"Missing comparison document(s): {', '.join(missing_docs)}. "
                     f"You MUST include grounded bullets and citations for EVERY document: {expected_text}."
                 )
-            if verified and not _verify_question_coverage(question, answer, verifier_model, ollama_url):
-                verified = False
-                feedback.append("The answer omits at least one requested part. Address each part separately.")
+            if verified:
+                coverage_verified = _verify_question_coverage(question, answer, verifier_model, ollama_url)
+                if not coverage_verified:
+                    verified = False
+                    feedback.append(
+                        "The answer does not directly address the user's question or omits a requested part/subject. "
+                        f"If the excerpts do not contain evidence for what was asked, reply exactly: \"{INSUFFICIENT_EVIDENCE}\""
+                    )
         except RuntimeError:
             excerpt = (
                 _comparison_excerpts(question, sources, model)
@@ -1832,7 +2163,7 @@ def generate_answer(
                 and not _missing_comparison_documents(question, filtered_first, sources, ids)
                 and _verify_question_coverage(question, filtered_first, verifier_model, ollama_url)
             ):
-                answer, verified = filtered_first, True
+                answer, verified, coverage_verified = filtered_first, True, True
 
         if not verified:
             # Give the model one chance to correct unsupported claims while
@@ -1842,7 +2173,8 @@ def generate_answer(
                 "Correct or remove unsupported claims. Answer each part and "
                 "cover EVERY compared document separately when comparing files. "
                 "Put [1], [2], etc. after each factual sentence using the matching "
-                "excerpt number. Return only the answer.\n\n"
+                f"excerpt number. If the excerpts do not answer the question, reply exactly: \"{INSUFFICIENT_EVIDENCE}\"\n"
+                "Return only the answer.\n\n"
                 + prompt + "\nDraft:\n" + answer + "\nVerification feedback:\n"
                 + "\n".join(feedback)
             )
@@ -1854,29 +2186,45 @@ def generate_answer(
                 if len(_split_answer_sentences(revised)) > 1:
                     revised = _remove_duplicate_sentences(revised)
                 if _is_explicit_abstention(revised):
-                    return {
-                        "question": question,
-                        "answer": INSUFFICIENT_EVIDENCE,
-                        "sources": [],
-                        "retrieved_sources": sources,
-                        "model": model,
-                        "grounded": False,
-                        "answer_verified": False,
-                        "verification_status": "abstained",
-                    }
-                if _validate_citations(revised, ids) and _verify_citation_support(
+                    if (
+                        evidence_intent(question) == "comparison"
+                        and is_document_level_query(question)
+                        and len(distinct_files) >= 2
+                        and not _missing_question_subjects(question, sources)
+                    ):
+                        break_to_excerpt = True
+                    else:
+                        return {
+                            "question": question,
+                            "answer": INSUFFICIENT_EVIDENCE,
+                            "sources": [],
+                            "retrieved_sources": sources,
+                            "model": model,
+                            "grounded": False,
+                            "answer_verified": False,
+                            "verification_status": "abstained",
+                        }
+                else:
+                    break_to_excerpt = False
+                if not break_to_excerpt and _validate_citations(revised, ids) and _verify_citation_support(
                     revised, sources, model=verifier_model, ollama_url=ollama_url, feedback=revised_feedback, question=question
                 ):
                     if not _missing_comparison_documents(question, revised, sources, ids):
-                        # After one coverage repair attempt, retain a 100% claim-verified
-                        # answer that covers all compared documents.
-                        _verify_question_coverage(question, revised, verifier_model, ollama_url)
-                        answer, verified = revised, True
+                        revised_coverage_ok = _verify_question_coverage(
+                            question, revised, verifier_model, ollama_url
+                        )
+                        if revised_coverage_ok:
+                            answer, verified, coverage_verified = revised, True, True
             except RuntimeError:
                 pass
-            if not verified and claims_verified and not _missing_comparison_documents(question, answer, sources, ids):
-                # Retain the first draft when every factual claim passed verification
-                # and every compared document is represented.
+            if (
+                not verified
+                and claims_verified
+                and coverage_verified
+                and not _missing_comparison_documents(question, answer, sources, ids)
+            ):
+                # Retain the first draft only when claims, coverage, and comparison
+                # document checks ALL passed.
                 verified = True
             if not verified:
                 files_by_id = {
@@ -1928,8 +2276,13 @@ def generate_answer(
                         ),
                     )
                     if not _missing_comparison_documents(question, best, sources, ids):
-                        answer = best
-                        verified = True
+                        try:
+                            if _verify_question_coverage(question, best, verifier_model, ollama_url):
+                                answer = best
+                                verified = True
+                                coverage_verified = True
+                        except RuntimeError:
+                            pass
         # Clean up chatty repair preambles and any orphan heading/colon lead-in lines
         # whose body was removed during verification filtering.
         if verified:
@@ -1967,6 +2320,30 @@ def generate_answer(
             answer = re.sub(r"\n{3,}", "\n\n", "\n".join(cleaned_lines)).strip()
 
     if not verified:
+        # When verification failed specifically because the draft did not address
+        # the question (coverage/relevance check failed) and no uploaded comparison
+        # document was simply omitted from synthesis, never dump an unrelated
+        # document summary — abstain with Insufficient Evidence.
+        if (
+            claims_verified
+            and not coverage_verified
+            and not _missing_comparison_documents(question, answer, sources, ids)
+            and not (
+                evidence_intent(question) == "comparison"
+                and is_document_level_query(question)
+                and len(distinct_files) >= 2
+            )
+        ):
+            return {
+                "question": question,
+                "answer": INSUFFICIENT_EVIDENCE,
+                "sources": [],
+                "retrieved_sources": sources,
+                "model": model,
+                "grounded": False,
+                "answer_verified": False,
+                "verification_status": "abstained",
+            }
         excerpt = (
             _comparison_excerpts(question, sources, model)
             or _aim_excerpt(question, chunks, model)
