@@ -1,0 +1,44 @@
+{
+  "dataset_version": "paper_eval_v1",
+  "total_questions": 170,
+  "six_papers_count": 150,
+  "six_papers_plus_review_count": 20,
+  "split_counts": {
+    "dev": 30,
+    "test": 120,
+    "review_eval": 20
+  },
+  "six_papers_category_counts": {
+    "single_doc_factual": 24,
+    "explanation": 18,
+    "methodology": 18,
+    "multi_doc_comparison": 18,
+    "multi_hop": 12,
+    "multi_passage": 12,
+    "unanswerable": 12,
+    "partially_answerable": 8,
+    "ambiguous": 6,
+    "conflicting_or_tradeoff": 6,
+    "informal_misspelled": 8,
+    "missing_named_entity": 8
+  },
+  "six_papers_answerability_counts": {
+    "answerable": 115,
+    "unanswerable": 20,
+    "partially_answerable": 9,
+    "ambiguous": 6
+  },
+  "review_category_counts": {
+    "single_doc_factual": 8,
+    "methodology": 1,
+    "explanation": 1,
+    "multi_doc_comparison": 3,
+    "multi_hop": 1,
+    "missing_named_entity": 4,
+    "partially_answerable": 1,
+    "ambiguous": 1
+  },
+  "all_gold_spans_verified_verbatim": true,
+  "total_gold_spans_checked": 235,
+  "annotation_status": "provisional_agent_authored_requires_human_review"
+}

@@ -1,0 +1,136 @@
+{
+  "evaluation_version": "paper_eval_v1",
+  "seed": 42,
+  "embedding_model": "sentence-transformers/all-MiniLM-L6-v2",
+  "cross_encoder_model": "cross-encoder/ms-marco-MiniLM-L-6-v2",
+  "candidate_k": 30,
+  "final_k": 10,
+  "context_neighbors": 1,
+  "context_similarity_threshold": 0.35,
+  "token_estimation": "whitespace_words * 1.33",
+  "bm25_caching_note": "BM25Okapi tokenized corpus cached in memory per index (mathematically identical scores to rebuilding per query; removes repeated disk/tokenization overhead for clean warm timing).",
+  "cold_start_first_query_ms": {
+    "fixed_size": 2464.903,
+    "semantic_structure": 628.444,
+    "dynamic": 1910.235
+  },
+  "extraction_timings": {
+    "research paper1.pdf": {
+      "records": 370,
+      "seconds": 8.686,
+      "size_bytes": 885323
+    },
+    "research paper2.pdf": {
+      "records": 281,
+      "seconds": 9.123,
+      "size_bytes": 383508
+    },
+    "research paper3.pdf": {
+      "records": 265,
+      "seconds": 13.531,
+      "size_bytes": 1662567
+    },
+    "research paper4.pdf": {
+      "records": 436,
+      "seconds": 10.331,
+      "size_bytes": 747542
+    },
+    "research paper5.pdf": {
+      "records": 153,
+      "seconds": 4.195,
+      "size_bytes": 231984
+    },
+    "research paper6.pdf": {
+      "records": 487,
+      "seconds": 14.091,
+      "size_bytes": 1405127
+    },
+    "firstreview2.docx": {
+      "records": 106,
+      "seconds": 0.1118,
+      "size_bytes": 2127355,
+      "source_path": "C:\\Users\\madhu\\OneDrive\\Attachments\\Desktop\\context-aware-rag\\data\\uploads\\6601bff61cf94205879b7d5f1a1a6944\\document.docx"
+    }
+  },
+  "chunker_configs": {
+    "fixed_size": {
+      "chunk_size": 180,
+      "overlap_words": 30
+    },
+    "semantic_structure": {
+      "target_words": 180,
+      "min_words": 60,
+      "max_words": 260,
+      "similarity_threshold": 0.55
+    },
+    "dynamic": {
+      "target_words": 180,
+      "min_words": 60,
+      "max_words": 260,
+      "overlap_words": 30,
+      "coherence_threshold": 0.08,
+      "filter_noise_artifacts": true,
+      "merge_section_intros": true,
+      "split_large_tables": true,
+      "include_context_prefix": true
+    }
+  },
+  "experiments": [
+    {
+      "id": "A_fixed_shared",
+      "strategy": "fixed_size",
+      "hybrid": true,
+      "cross_encoder": true,
+      "query_aware_selection": false,
+      "expand_context": false
+    },
+    {
+      "id": "B_semantic_shared",
+      "strategy": "semantic_structure",
+      "hybrid": true,
+      "cross_encoder": true,
+      "query_aware_selection": false,
+      "expand_context": false
+    },
+    {
+      "id": "C_dynamic_shared",
+      "strategy": "dynamic",
+      "hybrid": true,
+      "cross_encoder": true,
+      "query_aware_selection": false,
+      "expand_context": false
+    },
+    {
+      "id": "D_dynamic_no_rerank",
+      "strategy": "dynamic",
+      "hybrid": true,
+      "cross_encoder": false,
+      "query_aware_selection": true,
+      "expand_context": false
+    },
+    {
+      "id": "E_dynamic_no_bm25",
+      "strategy": "dynamic",
+      "hybrid": false,
+      "cross_encoder": true,
+      "query_aware_selection": true,
+      "expand_context": false
+    },
+    {
+      "id": "F_dynamic_no_expand",
+      "strategy": "dynamic",
+      "hybrid": true,
+      "cross_encoder": true,
+      "query_aware_selection": true,
+      "expand_context": false
+    },
+    {
+      "id": "G_dynamic_full",
+      "strategy": "dynamic",
+      "hybrid": true,
+      "cross_encoder": true,
+      "query_aware_selection": true,
+      "expand_context": true
+    }
+  ]
+}

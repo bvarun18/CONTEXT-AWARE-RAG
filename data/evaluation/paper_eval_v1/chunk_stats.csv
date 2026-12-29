@@ -1,0 +1,5 @@
+strategy,num_chunks,total_words,mean_words,median_words,p95_words,min_words,max_words,chunks_le_1w,chunks_lt_40w,chunks_gt_300w,empty_heading_chunks,table_chunks,chunk_seconds,embed_seconds,index_write_seconds,faiss_index_bytes,metadata_json_bytes
+fixed_size,438,78420,179.04,180.0,180.0,41,180,0,0,0,0,0,0.0237,13.0785,0.0159,672813,1363704
+semantic_structure,1008,64960,64.44,62.0,77.0,1,2105,8,106,6,5,34,19.6972,15.9868,0.0625,1548333,3361596
+dynamic,492,73337,149.06,146.5,246.0,11,353,0,22,1,4,48,0.2818,13.8223,0.0184,755757,1578293
+dynamic_plus_review,509,74875,147.1,146,245.6,11,353,0,24,1,4,48,0.2433,14.573,0.0213,781869,1622375

@@ -209,3 +209,91 @@ def test_explicit_chunk_boundary_prevents_record_merging():
     assert "introduction" in chunks[0]["text"].lower()
     assert "capital of france" in chunks[1]["text"].lower()
     assert "cellular respiration" in chunks[2]["text"].lower()
+
+
+def test_clean_heading_collapses_newlines_and_whitespace():
+    assert DynamicChunker._clean_heading("3.1\n  Self-RAG\t  Training  ") == "3.1 Self-RAG Training"
+    assert DynamicChunker._clean_heading("   \n  ") is None
+    assert DynamicChunker._clean_heading(None) is None
+
+
+def test_noise_artifacts_are_filtered_for_pdf_only():
+    records = [
+        make_record("1", file_type="pdf", heading="Intro"),
+        make_record("Preprint.", file_type="pdf", heading="Intro"),
+        make_record("16", file_type="pdf", heading="Appendix"),
+        make_record("Published as a conference paper at ICLR 2024", file_type="pdf", heading="Intro"),
+        make_record("Actual body paragraph about retrieval.", file_type="pdf", heading="Intro"),
+        make_record("42", file_type="txt", heading="Numbers"),
+    ]
+    chunks = DynamicChunker().chunk_records(records)
+    texts = [c["text"] for c in chunks]
+    assert any("Actual body paragraph" in t for t in texts)
+    assert any(t.strip() == "42" for t in texts)
+    assert not any(t.strip() in {"1", "16", "Preprint."} for t in texts)
+
+
+def test_large_pdf_table_is_split_repeating_header():
+    header = "Table 2: Model | Dataset | Accuracy | F1"
+    rows = [f"Model{i} | Benchmark{i % 5} | {70 + (i % 25)}.{i % 9}% | 0.{60 + (i % 30)}" for i in range(60)]
+    table_text = "\n".join([header] + rows)
+    rec = make_record(table_text, file_type="pdf", heading="Results")
+    rec["metadata"] = {"source": "pdf_table"}
+
+    config = ChunkingConfig(target_words=100, min_words=20, max_words=120, overlap_words=10)
+    chunks = DynamicChunker(config).chunk_records([rec])
+
+    assert len(chunks) > 1
+    assert all(c["word_count"] <= 120 for c in chunks)
+    assert all(c["text"].startswith(header) for c in chunks)
+
+
+def test_short_parent_section_intro_merges_into_subsection():
+    records = [
+        make_record("In this section we describe our experimental setup.", file_type="pdf", heading="4 Experimental Setup"),
+        make_record(
+            "We evaluate our retrieval model on Natural Questions, TriviaQA, and HotpotQA using exact match and recall metrics.",
+            file_type="pdf",
+            heading="4.1 Datasets",
+        ),
+    ]
+    chunks = DynamicChunker().chunk_records(records)
+    assert len(chunks) == 1
+    assert "experimental setup" in chunks[0]["text"].lower()
+    assert "Natural Questions" in chunks[0]["text"]
+    assert "4 Experimental Setup" in chunks[0]["section_headings"]
+    assert "4.1 Datasets" in chunks[0]["section_headings"]
+
+
+def test_low_coherence_triggers_split_past_75_percent_target():
+    topic_a = " ".join(["neural", "retrieval", "embedding", "vector", "dense", "faiss", "query", "ranking"] * 10)
+    topic_b = " ".join(["compiler", "register", "allocation", "bytecode", "assembly", "kernel", "cache", "mutex"] * 6)
+    records = [
+        make_record(topic_a, file_type="pdf", heading="Overview"),
+        make_record(topic_b, file_type="pdf", heading="Overview"),
+    ]
+    config = ChunkingConfig(
+        target_words=100,
+        min_words=20,
+        max_words=180,
+        overlap_words=0,
+        coherence_threshold=0.08,
+    )
+    chunks = DynamicChunker(config).chunk_records(records)
+    assert len(chunks) == 2
+    assert "faiss" in chunks[0]["text"] and "bytecode" not in chunks[0]["text"]
+    assert "bytecode" in chunks[1]["text"]
+
+
+def test_context_prefix_can_be_disabled():
+    records = [
+        make_record("My Research Paper", heading="My Research Paper", is_heading=True),
+        make_record("Dense retrieval uses neural encoders.", heading="Methods"),
+    ]
+    chunks_on = DynamicChunker(ChunkingConfig(include_context_prefix=True)).chunk_records(records)
+    chunks_off = DynamicChunker(ChunkingConfig(include_context_prefix=False)).chunk_records(records)
+
+    assert "Document:" in chunks_on[0]["context_text"]
+    assert "Document:" not in chunks_off[0]["context_text"]
+    assert "Section:" not in chunks_off[0]["context_text"]
+    assert chunks_off[0]["context_text"] == chunks_off[0]["text"]

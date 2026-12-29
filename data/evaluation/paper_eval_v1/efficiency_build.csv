@@ -1,0 +1,5 @@
+strategy,num_chunks,chunk_seconds,embed_seconds,index_write_seconds,total_index_build_seconds,faiss_index_kb,metadata_json_kb
+fixed_size,438,0.0237,13.0785,0.0159,13.1181,657.0,1331.7
+semantic_structure,1008,19.6972,15.9868,0.0625,35.7465,1512.0,3282.8
+dynamic,492,0.2818,13.8223,0.0184,14.1225,738.0,1541.3
+dynamic_plus_review,509,0.2433,14.573,0.0213,14.8376,763.5,1584.4

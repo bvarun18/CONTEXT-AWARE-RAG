@@ -1,0 +1,38 @@
+{
+  "research paper1.pdf": {
+    "records": 370,
+    "seconds": 8.686,
+    "size_bytes": 885323
+  },
+  "research paper2.pdf": {
+    "records": 281,
+    "seconds": 9.123,
+    "size_bytes": 383508
+  },
+  "research paper3.pdf": {
+    "records": 265,
+    "seconds": 13.531,
+    "size_bytes": 1662567
+  },
+  "research paper4.pdf": {
+    "records": 436,
+    "seconds": 10.331,
+    "size_bytes": 747542
+  },
+  "research paper5.pdf": {
+    "records": 153,
+    "seconds": 4.195,
+    "size_bytes": 231984
+  },
+  "research paper6.pdf": {
+    "records": 487,
+    "seconds": 14.091,
+    "size_bytes": 1405127
+  },
+  "firstreview2.docx": {
+    "records": 106,
+    "seconds": 0.1118,
+    "size_bytes": 2127355,
+    "source_path": "C:\\Users\\madhu\\OneDrive\\Attachments\\Desktop\\context-aware-rag\\data\\uploads\\6601bff61cf94205879b7d5f1a1a6944\\document.docx"
+  }
+}

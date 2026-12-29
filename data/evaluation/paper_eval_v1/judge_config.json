@@ -1,0 +1,27 @@
+{
+  "generator_model": "llama3.2:3b",
+  "internal_verifier_model": "llama3.2:3b",
+  "independent_judge_model": "llama3.1:8b",
+  "execution_mode": "two_phase_hot_model",
+  "seed": 42,
+  "stratified_quotas": {
+    "single_doc_factual": 6,
+    "explanation": 4,
+    "methodology": 4,
+    "multi_doc_comparison": 5,
+    "multi_hop": 3,
+    "multi_passage": 2,
+    "unanswerable": 3,
+    "partially_answerable": 2,
+    "ambiguous": 2,
+    "conflicting_or_tradeoff": 1,
+    "informal_misspelled": 2,
+    "missing_named_entity": 2
+  },
+  "judge_prompt_template": "You are an independent, strict RAG evaluation judge. Score the candidate answer ONLY against the provided Question, Reference Answer, Expected Behavior, and Retrieved Evidence. Do NOT reward outside knowledge.\n\nQuestion Category: {category}\nAnswerability Label: {answerability}\nExpected Behavior: {expected_behavior}\nRelevant Documents: {relevant_docs}\n\nQuestion:\n{question}\n\nReference Answer:\n{reference_answer}\n\nRetrieved Evidence (top 5 passages passed to the generator):\n{evidence_block}\n\nCandidate Answer (from generator):\n{answer}\n\nGenerator's Cited Filenames: {cited_files}\n\nReturn ONLY valid JSON with these exact keys (no markdown fences, no commentary):\n{{\n  \"answer_correctness\": <float 0.0 to 1.0 comparing answer to reference/expected behavior>,\n  \"answer_relevance\": <float 0.0 to 1.0 measuring whether answer directly addresses the user's question and requested subjects>,\n  \"faithfulness\": <float 0.0 to 1.0 measuring whether EVERY factual claim in the answer is supported by the Retrieved Evidence; 1.0 if abstaining/clarifying cleanly with no unsupported facts>,\n  \"comparison_completeness\": <float 0.0 to 1.0 if category is multi_doc_comparison/partially_answerable/conflicting_or_tradeoff, else null>,\n  \"unsupported_claims_count\": <integer count of factual claims NOT supported by the Retrieved Evidence>,\n  \"behavior_ok\": <true or false: did the answer follow Expected Behavior?>,\n  \"rationale\": \"<one concise sentence explaining the main strength or error>\"\n}}\n\nStrict rubric rules:\n1. If Answerability Label is \"answerable\" and the candidate abstains (\"couldn't find enough relevant evidence\" / refuses to answer), you MUST set answer_correctness=0.0, answer_relevance=0.0, behavior_ok=false, faithfulness=1.0 (this is an over-abstention error, even if the retrieved passages were weak).\n2. If Answerability Label is \"unanswerable\" and the candidate clearly abstains without hallucinating outside facts, set answer_correctness=1.0, answer_relevance=1.0, faithfulness=1.0, unsupported_claims_count=0, behavior_ok=true.\n3. If Answerability Label is \"ambiguous\" and the candidate asks for clarification instead of dumping a document summary, set answer_correctness=1.0, answer_relevance=1.0, faithfulness=1.0, unsupported_claims_count=0, behavior_ok=true.\n4. If Answerability Label is \"partially_answerable\", reward the answer only when it provides the supported document facts AND explicitly states what evidence is missing; penalize fabricating the missing side or abstaining completely on the supported side.\n5. Never treat a factual claim from outside memory as supported unless it appears in the Retrieved Evidence above.",
+  "pipeline_differences_documented": {
+    "A_fixed_shared": "fixed_size chunks + shared hybrid/cross-encoder retrieval + generate_answer (no detect_ambiguity, no query-aware selection, no expansion)",
+    "B_semantic_shared": "semantic_structure chunks + shared hybrid/cross-encoder retrieval + generate_answer (no detect_ambiguity, no query-aware selection, no expansion)",
+    "G_dynamic_full": "dynamic chunks + hybrid/cross-encoder + query-aware selection + selective context expansion + detect_ambiguity router + generate_answer"
+  }
+}

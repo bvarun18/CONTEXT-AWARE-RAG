@@ -1,0 +1,65 @@
+{
+  "note": "_expand_context() appends neighbor chunks right after each anchor chunk using context_similarity_score (without setting expanded_context=True), so mean_expanded_chunks_5 reported 0 in retrieval_metrics_*.csv. True neighbor-injection counts derived by diffing top-5 chunk_ids between F_dynamic_no_expand and G_dynamic_full are recorded here.",
+  "all_queries_total": 150,
+  "all_queries_with_injected_top5": 75,
+  "all_mean_injected_top5": 0.673,
+  "test_queries_total": 120,
+  "test_queries_with_injected_top5": 61,
+  "test_mean_injected_top5": 0.683,
+  "test_max_injected_top5": 3,
+  "test_span_cov_5_helped_count": 1,
+  "test_span_cov_5_hurt_count": 6,
+  "test_span_cov_5_hurt_examples": [
+    {
+      "question_id": "Q006",
+      "category": "single_doc_factual",
+      "injected": 2,
+      "span_F": 1.0,
+      "span_G": 0.0
+    },
+    {
+      "question_id": "Q015",
+      "category": "single_doc_factual",
+      "injected": 2,
+      "span_F": 1.0,
+      "span_G": 0.5
+    },
+    {
+      "question_id": "Q016",
+      "category": "single_doc_factual",
+      "injected": 1,
+      "span_F": 1.0,
+      "span_G": 0.0
+    },
+    {
+      "question_id": "Q065",
+      "category": "multi_doc_comparison",
+      "injected": 3,
+      "span_F": 0.5,
+      "span_G": 0.0
+    },
+    {
+      "question_id": "Q101",
+      "category": "multi_passage",
+      "injected": 1,
+      "span_F": 0.5,
+      "span_G": 0.0
+    },
+    {
+      "question_id": "Q132",
+      "category": "conflicting_or_tradeoff",
+      "injected": 1,
+      "span_F": 0.5,
+      "span_G": 0.0
+    }
+  ],
+  "test_span_cov_5_helped_examples": [
+    {
+      "question_id": "Q069",
+      "category": "multi_doc_comparison",
+      "injected": 3,
+      "span_F": 0.0,
+      "span_G": 0.5
+    }
+  ]
+}

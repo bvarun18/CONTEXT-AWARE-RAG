@@ -44,6 +44,16 @@ class ChunkingConfig:
 
     split_long_sentences: bool = True
 
+    coherence_threshold: float = 0.08
+
+    filter_noise_artifacts: bool = True
+
+    merge_section_intros: bool = True
+
+    split_large_tables: bool = True
+
+    include_context_prefix: bool = True
+
 
 
     def __post_init__(self) -> None:
@@ -67,6 +77,10 @@ class ChunkingConfig:
         if self.overlap_words >= self.max_words:
 
             raise ValueError("overlap_words must be smaller than max_words.")
+
+        if not 0.0 <= self.coherence_threshold <= 1.0:
+
+            raise ValueError("coherence_threshold must be between 0.0 and 1.0.")
 
 
 
@@ -125,6 +139,122 @@ class DynamicChunker:
         return f"{prefix}_{digest}"
 
 
+
+    @staticmethod
+    def _clean_heading(heading: str | None) -> str | None:
+        """Collapse PDF line breaks and extra whitespace in section headings."""
+        if not heading:
+            return None
+        cleaned = " ".join(str(heading).split()).strip()
+        return cleaned or None
+
+    @staticmethod
+    def _is_noise_artifact(text: str, file_type: str, is_table: bool) -> bool:
+        """Filter standalone PDF page numbers and bare running headers."""
+        if is_table or file_type.lower() != "pdf":
+            return False
+        stripped = " ".join(text.split()).strip()
+        if not stripped:
+            return True
+        if re.fullmatch(r"\d{1,4}", stripped):
+            return True
+        if re.fullmatch(
+            r"(?:preprint\.?|draft\.?|under\s+review\.?|published\s+as\s+a\s+conference\s+paper.*)",
+            stripped,
+            re.I,
+        ):
+            return True
+        return False
+
+    @staticmethod
+    def _content_tokens(text: str) -> set[str]:
+        stop = {
+            "the", "and", "for", "with", "that", "this", "from", "are", "was",
+            "were", "have", "has", "had", "not", "but", "can", "will", "into",
+            "our", "their", "its", "they", "which", "when", "where", "than",
+            "then", "also", "such", "more", "most", "using", "used", "use",
+            "been", "being", "about", "each", "both", "between", "through",
+        }
+        return {
+            tok for tok in re.findall(r"[a-z0-9]+", text.casefold())
+            if len(tok) >= 3 and tok not in stop
+        }
+
+    def _adjacent_coherence(self, left_text: str, right_text: str) -> float:
+        """Lightweight lexical Jaccard coherence between adjacent text units."""
+        a = self._content_tokens(left_text)
+        b = self._content_tokens(right_text)
+        if not a or not b:
+            return 1.0
+        return len(a & b) / len(a | b)
+
+    @staticmethod
+    def _is_parent_heading(parent: str | None, child: str | None) -> bool:
+        """Return True when a numbered section heading is a parent of the next subsection."""
+        if not parent or not child or parent == child:
+            return False
+        p_match = re.match(r"^(\d+(?:\.\d+)*)\b", parent.strip())
+        c_match = re.match(r"^(\d+(?:\.\d+)+)\b", child.strip())
+        if not p_match or not c_match:
+            return False
+        return c_match.group(1).startswith(p_match.group(1) + ".")
+
+    def _split_table_text(self, text: str) -> list[str]:
+        """Split oversized table records along row boundaries while preserving headers."""
+        text = text.strip()
+        if not text:
+            return []
+        if not self.config.split_large_tables or self._word_count(text) <= self.config.max_words:
+            return [text]
+
+        lines = [line.rstrip() for line in text.splitlines() if line.strip()]
+        if len(lines) <= 2:
+            words = text.split()
+            return [
+                " ".join(words[i:i + self.config.max_words])
+                for i in range(0, len(words), self.config.max_words)
+            ]
+
+        header_lines: list[str] = []
+        body_start = 0
+        for idx, line in enumerate(lines[:2]):
+            if self._word_count(" ".join(header_lines + [line])) <= min(80, self.config.max_words // 3):
+                header_lines.append(line)
+                body_start = idx + 1
+            else:
+                break
+        header = "\n".join(header_lines).strip()
+        header_words = self._word_count(header) if header else 0
+        body_lines = lines[body_start:] or lines
+
+        parts: list[str] = []
+        current: list[str] = []
+        current_words = header_words
+        for line in body_lines:
+            lw = self._word_count(line)
+            if current and current_words + lw > self.config.max_words:
+                block = (header + "\n" if header else "") + "\n".join(current)
+                parts.append(block.strip())
+                current = []
+                current_words = header_words
+            if lw > max(1, self.config.max_words - header_words):
+                if current:
+                    block = (header + "\n" if header else "") + "\n".join(current)
+                    parts.append(block.strip())
+                    current = []
+                    current_words = header_words
+                words = line.split()
+                step = max(20, self.config.max_words - header_words)
+                for start in range(0, len(words), step):
+                    piece = " ".join(words[start:start + step])
+                    parts.append(((header + "\n" if header else "") + piece).strip())
+                continue
+            current.append(line)
+            current_words += lw
+        if current:
+            block = (header + "\n" if header else "") + "\n".join(current)
+            parts.append(block.strip())
+        return parts or [text]
 
     @staticmethod
 
@@ -352,7 +482,7 @@ class DynamicChunker:
 
         if section_heading:
 
-            current_heading = str(section_heading)
+            current_heading = self._clean_heading(str(section_heading))
 
 
 
@@ -447,7 +577,7 @@ class DynamicChunker:
 
 
             pieces = (
-                [paragraph]
+                self._split_table_text(paragraph)
                 if metadata.get("source") == "pdf_table"
                 else self._split_long_text(paragraph)
             )
@@ -720,22 +850,24 @@ class DynamicChunker:
             )
 
             chunk_id = self._stable_id(chunk_material, "chunk")
-            section_heading = headings[-1] if headings else None
-            document_title = document_titles.get(first.document_id)
+            section_heading = self._clean_heading(headings[-1] if headings else None)
+            clean_headings = [h for h in (self._clean_heading(x) for x in headings) if h]
+            document_title = self._clean_heading(document_titles.get(first.document_id))
 
             context_parts: list[str] = []
 
-            if document_title:
-                context_parts.append(f"Document: {document_title}")
+            if self.config.include_context_prefix:
+                if document_title:
+                    context_parts.append(f"Document: {document_title}")
 
-            if (
-                section_heading
-                and (
-                    not document_title
-                    or section_heading.casefold() != document_title.casefold()
-                )
-            ):
-                context_parts.append(f"Section: {section_heading}")
+                if (
+                    section_heading
+                    and (
+                        not document_title
+                        or section_heading.casefold() != document_title.casefold()
+                    )
+                ):
+                    context_parts.append(f"Section: {section_heading}")
 
             context_parts.append(content)
             context_text = "\n\n".join(context_parts)
@@ -750,7 +882,7 @@ class DynamicChunker:
                     "page_number": pages[0] if len(pages) == 1 else None,
                     "page_numbers": pages,
                     "section_heading": section_heading,
-                    "section_headings": headings,
+                    "section_headings": list(dict.fromkeys(clean_headings)),
                     "text": content,
                     "context_text": context_text,
                     "word_count": self._word_count(content),
@@ -810,7 +942,7 @@ class DynamicChunker:
 
             if bool(record.get("is_heading", False)):
                 flush_pending()
-                current_heading = text
+                current_heading = self._clean_heading(text)
                 continue
             # Respect explicit boundaries supplied by document ingestion.
             record_metadata = record.get("metadata") or {}
@@ -823,6 +955,10 @@ class DynamicChunker:
             is_table_record = (
                 (record.get("metadata") or {}).get("source") == "pdf_table"
             )
+            if self.config.filter_noise_artifacts and self._is_noise_artifact(
+                text, file_type, is_table_record
+            ):
+                continue
             # Keep table records separate from surrounding paragraph chunks.
             if is_table_record:
                 flush_pending()
@@ -838,17 +974,26 @@ class DynamicChunker:
                 if pending and unit.section_heading != pending_heading:
                     flush_pending()
 
-                # Flush at the next unit after reaching the target, then seed
-                # the next chunk with a bounded suffix of the previous chunk.
+                # Flush at the next unit after reaching the target, or when
+                # lexical coherence drops sharply past 75% of target_words.
+                pending_wc = self._word_count(pending_text()) if pending else 0
+                low_coherence_split = (
+                    pending
+                    and not is_table_record
+                    and pending_wc >= max(self.config.min_words, int(self.config.target_words * 0.75))
+                    and self.config.coherence_threshold > 0
+                    and self._adjacent_coherence(pending[-1].text, unit.text) < self.config.coherence_threshold
+                )
                 if (
                     pending
-                    and self._word_count(pending_text())
-                    >= self.config.target_words
+                    and (pending_wc >= self.config.target_words or low_coherence_split)
                 ):
                     previous = pending[:]
                     flush_pending()
-                    pending = self._select_overlap(
-                        previous, unit.section_heading
+                    pending = (
+                        []
+                        if is_table_record
+                        else self._select_overlap(previous, unit.section_heading)
                     )
 
                 candidate = "\n\n".join(
@@ -858,8 +1003,10 @@ class DynamicChunker:
                 if pending and self._word_count(candidate) > self.config.max_words:
                     previous = pending[:]
                     flush_pending()
-                    pending = self._select_overlap(
-                        previous, unit.section_heading
+                    pending = (
+                        []
+                        if is_table_record
+                        else self._select_overlap(previous, unit.section_heading)
                     )
 
                     candidate = "\n\n".join(
@@ -876,6 +1023,57 @@ class DynamicChunker:
                 flush_pending()
 
         flush_pending()
+
+        # Merge undersized parent-section intro chunks forward into their first
+        # subsection chunk so short lead-in sentences keep the context they introduce.
+        if self.config.merge_section_intros and len(chunks) > 1:
+            merged: list[dict[str, Any]] = []
+            idx = 0
+            while idx < len(chunks):
+                cur = chunks[idx]
+                if idx + 1 < len(chunks):
+                    nxt = chunks[idx + 1]
+                    cur_is_table = (cur.get("metadata") or {}).get("source_metadata", {}).get("source") == "pdf_table"
+                    nxt_is_table = (nxt.get("metadata") or {}).get("source_metadata", {}).get("source") == "pdf_table"
+                    cur_intro_like = (
+                        self._is_parent_heading(cur.get("section_heading"), nxt.get("section_heading"))
+                        or bool(re.search(r"(?:\bin this section|\bhere,\s*we\s+describe|:\s*$)", cur["text"].strip(), re.I))
+                    )
+                    if (
+                        cur["document_id"] == nxt["document_id"]
+                        and not cur_is_table
+                        and not nxt_is_table
+                        and cur["word_count"] < min(45, self.config.min_words)
+                        and cur_intro_like
+                        and cur["word_count"] + nxt["word_count"] <= self.config.max_words
+                    ):
+                        combined_text = f"{cur['text']}\n\n{nxt['text']}".strip()
+                        combined_pages = list(dict.fromkeys((cur.get("page_numbers") or []) + (nxt.get("page_numbers") or [])))
+                        combined_headings = list(dict.fromkeys((cur.get("section_headings") or []) + (nxt.get("section_headings") or [])))
+                        combined_parents = list(dict.fromkeys((cur.get("parent_record_ids") or []) + (nxt.get("parent_record_ids") or [])))
+                        nxt_copy = dict(nxt)
+                        nxt_copy["text"] = combined_text
+                        nxt_copy["word_count"] = self._word_count(combined_text)
+                        nxt_copy["page_numbers"] = combined_pages
+                        nxt_copy["page_number"] = combined_pages[0] if len(combined_pages) == 1 else None
+                        nxt_copy["section_headings"] = combined_headings
+                        nxt_copy["parent_record_ids"] = combined_parents
+                        doc_title = self._clean_heading(document_titles.get(nxt_copy["document_id"]))
+                        sec_head = nxt_copy.get("section_heading")
+                        ctx_parts: list[str] = []
+                        if self.config.include_context_prefix:
+                            if doc_title:
+                                ctx_parts.append(f"Document: {doc_title}")
+                            if sec_head and (not doc_title or sec_head.casefold() != doc_title.casefold()):
+                                ctx_parts.append(f"Section: {sec_head}")
+                        ctx_parts.append(combined_text)
+                        nxt_copy["context_text"] = "\n\n".join(ctx_parts)
+                        chunks[idx + 1] = nxt_copy
+                        idx += 1
+                        continue
+                merged.append(cur)
+                idx += 1
+            chunks = merged
 
         counters: dict[str, int] = {}
         for chunk in chunks:
