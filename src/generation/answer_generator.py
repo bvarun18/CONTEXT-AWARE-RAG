@@ -830,6 +830,143 @@ def _sanitize_excerpt_citations(text: str, max_source_id: int) -> str:
     return re.sub(r"\[(\d+(?:\s*[-–,]\s*\d+)*)\]", _replace, text)
 
 
+_NUMBER_WORDS = {
+    "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+    "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+}
+
+
+def _requested_document_numbers(question: str) -> list[int]:
+    """Extract explicit numbered document references like 'paper 2' or 'doc 6'."""
+    nums: list[int] = []
+    for m in re.finditer(
+        r"\b(?:paper|document|doc|file|report|study)s?\s*#?\s*(\d{1,2})\b",
+        question,
+        re.I,
+    ):
+        n = int(m.group(1))
+        if n not in nums:
+            nums.append(n)
+    # Also handle ranges/pairs like "papers 1 and 5" or "papers 2, 4, and 6".
+    for grp in re.finditer(
+        r"\b(?:papers?|documents?|docs?|files?)\s+(\d{1,2}(?:(?:\s*,\s*(?:and|&)?\s*|\s+(?:and|&)\s+)\d{1,2})+)\b",
+        question,
+        re.I,
+    ):
+        for nm in re.findall(r"\d{1,2}", grp.group(1)):
+            n = int(nm)
+            if n not in nums:
+                nums.append(n)
+    return nums
+
+
+def _requested_filenames(question: str) -> list[str]:
+    """Extract explicit file names (e.g., foo.pdf, report.docx) named in the question."""
+    found: list[str] = []
+    for m in re.finditer(r"\b([A-Za-z0-9._-]+\.(?:pdf|docx?|txt|html?|md))\b", question, re.I):
+        fn = m.group(1)
+        if fn.casefold() not in {x.casefold() for x in found}:
+            found.append(fn)
+    return found
+
+
+def _match_filename_to_number(file_name: str, number: int) -> bool:
+    """Return True if a file name ends with or clearly identifies the given document number."""
+    stem = re.sub(r"\.[^.]+$", "", file_name.strip().casefold())
+    return bool(re.search(rf"(?:^|[^0-9]){number}(?:$|[^0-9])", stem))
+
+
+def _missing_explicit_document_references(
+    question: str,
+    answer: str,
+    sources: list[dict],
+    valid_source_ids: set[int],
+) -> list[str]:
+    """Return explicitly requested document labels absent from the answer's cited sources."""
+    req_nums = _requested_document_numbers(question)
+    req_files = _requested_filenames(question)
+    if not req_nums and not req_files:
+        return []
+
+    files_by_id = {
+        src["citation_id"]: (src.get("file_name") or "").strip()
+        for src in sources
+        if (src.get("file_name") or "").strip()
+    }
+    cited_ids = {
+        sid
+        for grp in _application_citation_groups(answer, valid_source_ids)
+        for sid in grp
+    }
+    cited_files = {files_by_id[i] for i in cited_ids if i in files_by_id}
+    missing: list[str] = []
+
+    for n in req_nums:
+        if not any(_match_filename_to_number(fn, n) for fn in cited_files):
+            missing.append(f"document {n}")
+    for rf in req_files:
+        if not any(rf.casefold() in fn.casefold() for fn in cited_files):
+            missing.append(rf)
+    return missing
+
+
+def _requested_list_count(question: str) -> int | None:
+    """Return explicit requested item count N when a question asks for N items (2..10)."""
+    # Match patterns like "which five datasets", "what are the three paradigms",
+    # "list 4 methods", "name two formulations", avoiding hyphenated modifiers like "two-stage".
+    m = re.search(
+        r"\b(?:which|what\s+are\s+(?:the\s+)?|list\s+(?:the\s+)?|name\s+(?:the\s+)?|give\s+(?:the\s+)?|identify\s+(?:the\s+)?|tell(?:\s+me)?\s+(?:the\s+)?)"
+        r"\s*(two|three|four|five|six|seven|eight|nine|ten|[2-9]|10)(?!-)\s+[a-z][a-z0-9\- ]{1,35}\b",
+        question,
+        re.I,
+    )
+    if not m:
+        return None
+    raw = m.group(1).casefold()
+    if raw in _NUMBER_WORDS:
+        return _NUMBER_WORDS[raw]
+    if raw.isdigit():
+        n = int(raw)
+        return n if 2 <= n <= 10 else None
+    return None
+
+
+def _count_enumerated_items(answer: str) -> int:
+    """Count distinct enumerated items in an answer (bullets, numbered items, or inline list)."""
+    bullet_lines = [
+        line.strip()
+        for line in answer.splitlines()
+        if re.match(r"^(?:[-*+•]|\d+[.)])\s+\S+", line.strip())
+    ]
+    if bullet_lines:
+        return len(bullet_lines)
+
+    # Check concise inline list after ':' or 'are'/'include'.
+    cleaned = re.sub(r"\[[\d,\s]+\]", "", answer).strip()
+    m = re.search(r"(?::|\bare\b|\binclude\b|\bincludes\b)\s+([^.?!\n]{3,280})", cleaned, re.I)
+    if m:
+        parts = [
+            p.strip(" ,;:()")
+            for p in re.split(r",\s*(?:and\s+)?|\s+and\s+", m.group(1))
+            if p.strip(" ,;:()")
+        ]
+        if len(parts) >= 2:
+            return len(parts)
+    # Fallback: count distinct capitalized/comma-separated phrases across sentences
+    return 1 if cleaned else 0
+
+
+def _missing_list_count(question: str, answer: str) -> tuple[int, int] | None:
+    """Return (requested, found) when an explicit N-item question has fewer than N items."""
+    req = _requested_list_count(question)
+    if req is None:
+        return None
+    found = _count_enumerated_items(answer)
+    if found < req:
+        return (req, found)
+    return None
+
+
 def _missing_comparison_documents(
     question: str,
     answer: str,
@@ -838,6 +975,10 @@ def _missing_comparison_documents(
 ) -> list[str]:
     """Return file names omitted from an explicit document-level comparison answer."""
     from src.retrieval.evidence_selection import evidence_intent, is_document_level_query
+
+    explicit_missing = _missing_explicit_document_references(question, answer, sources, valid_source_ids)
+    if explicit_missing:
+        return explicit_missing
 
     if evidence_intent(question) != "comparison" or not is_document_level_query(question):
         return []
@@ -961,6 +1102,21 @@ def _generate_multi_doc_comparison(
     for source in sources:
         fname = (source.get("file_name") or "").strip() or "Unknown source"
         by_file.setdefault(fname, []).append(source)
+
+    # When the user explicitly requests specific document numbers or filenames
+    # (e.g., "Compare paper 2 and paper 6"), restrict summarization to those
+    # matching files so unrelated retrieved papers are never substituted.
+    req_nums = _requested_document_numbers(question)
+    req_files = _requested_filenames(question)
+    if req_nums or req_files:
+        matched_by_file = {
+            fname: fsrcs
+            for fname, fsrcs in by_file.items()
+            if any(_match_filename_to_number(fname, n) for n in req_nums)
+            or any(rf.casefold() in fname.casefold() for rf in req_files)
+        }
+        if matched_by_file:
+            by_file = matched_by_file
 
     max_source_id = len(sources)
     sections_out: list[str] = []
@@ -1170,6 +1326,30 @@ def _generate_multi_doc_comparison(
                         answer_text = f"**Cross-document summary:**\n{kept}\n\n{answer_text}"
         except RuntimeError:
             pass
+
+    missing_explicit = _missing_explicit_document_references(
+        question, answer_text, used_sources, set(used_sources_by_id)
+    )
+    if missing_explicit:
+        note = (
+            f"Note: Supporting evidence for {', '.join(missing_explicit)} was not found "
+            "in the retrieved passages, so a complete comparison cannot be made."
+        )
+        result = {
+            "question": question,
+            "answer": f"{answer_text}\n\n{note}",
+            "sources": used_sources,
+            "model": model,
+            "grounded": bool(used_sources),
+            "answer_verified": False,
+            "verification_status": "partial",
+            "generation_status": "partial_comparison",
+            "missing_subjects": missing_explicit,
+            "unanswered_parts": missing_explicit,
+        }
+        if skipped_files:
+            result["skipped_files"] = skipped_files
+        return result
 
     if not fallback_files:
         result = {
@@ -1595,11 +1775,14 @@ def _verify_question_coverage(
     if len(facets) < 2:
         prompt = (
             "Check whether the answer directly and relevantly addresses the user's question "
-            "(including the specific subject or entity requested). "
-            "It does NOT need to include every detail from the document; mark COMPLETE if it "
-            "answers what was asked about the right subject. "
-            "Mark INCOMPLETE if it talks about a different subject, substitutes a generic document "
-            "summary for an unanswered question, or omits the requested fact. "
+            "(including the specific subject, metric, concept, document, or entity requested). "
+            "It does NOT need to include every extra detail from the document; mark COMPLETE if it "
+            "correctly answers what was asked about the exact right subject. "
+            "Mark INCOMPLETE if: (a) it talks about a different subject or document, "
+            "(b) it defines or explains a neighboring concept/metric instead of the one asked, "
+            "(c) it substitutes a generic role/component name instead of the specific requested model/entity, "
+            "(d) it substitutes a generic document summary for an unanswered question, or "
+            "(e) it omits the requested fact or gives fewer items than an explicit count asked for. "
             f"{rules_text}\n\n"
             "First write one short sentence explaining why, then on the final line write exactly one of:\n"
             "VERDICT: COMPLETE\n"
@@ -2006,17 +2189,10 @@ def generate_answer(
         for src in sources
         if (src.get("file_name") or "").strip()
     }
-    if len(distinct_files) >= 3 and is_document_level_query(question):
-        return _generate_multi_doc_comparison(
-            question=question,
-            sources=sources,
-            model=model,
-            verifier_model=verifier_model,
-            ollama_url=ollama_url,
-        )
-
     # Check whether named/topical subjects requested by the user actually exist
-    # in the retrieved evidence before generating an answer.
+    # in the retrieved evidence BEFORE multi-document routing or generation, so
+    # comparing a documented file against an undocumented entity never bypasses
+    # partial-evidence handling.
     missing_subjects = _missing_question_subjects(question, sources)
     if missing_subjects:
         subjects = _extract_question_subjects(question)
@@ -2044,6 +2220,15 @@ def generate_answer(
             "verification_status": "abstained",
             "missing_subjects": missing_subjects,
         }
+
+    if len(distinct_files) >= 3 and is_document_level_query(question):
+        return _generate_multi_doc_comparison(
+            question=question,
+            sources=sources,
+            model=model,
+            verifier_model=verifier_model,
+            ollama_url=ollama_url,
+        )
 
     prompt = _build_prompt(question, chunks, information_requirements)
     try:
@@ -2143,6 +2328,8 @@ def generate_answer(
     verified = False
     claims_verified = False
     coverage_verified = False
+    list_shortfall: tuple[int, int] | None = None
+    missing_docs_final: list[str] = []
     if not _is_explicit_abstention(answer) and _validate_citations(answer, ids):
         feedback = []
         try:
@@ -2152,6 +2339,7 @@ def generate_answer(
             missing_docs = _missing_comparison_documents(question, answer, sources, ids)
             if verified and missing_docs:
                 verified = False
+                missing_docs_final = missing_docs
                 ids_by_file: dict[str, list[str]] = {}
                 for src in sources:
                     fname = (src.get("file_name") or "").strip()
@@ -2162,8 +2350,17 @@ def generate_answer(
                 )
                 feedback.append(
                     f"Missing comparison document(s): {', '.join(missing_docs)}. "
-                    f"You MUST include grounded bullets and citations for EVERY document: {expected_text}."
+                    f"You MUST include grounded evidence and citations for EVERY requested document: {expected_text}."
                 )
+            if verified:
+                list_shortfall = _missing_list_count(question, answer)
+                if list_shortfall:
+                    verified = False
+                    req_n, found_n = list_shortfall
+                    feedback.append(
+                        f"The question asks for {req_n} distinct items, but the draft lists only {found_n}. "
+                        f"Include all {req_n} supported items from the excerpts, or explicitly state if fewer are present."
+                    )
             if verified:
                 coverage_verified = _verify_question_coverage(question, answer, verifier_model, ollama_url)
                 if not coverage_verified:
@@ -2199,9 +2396,12 @@ def generate_answer(
                 and len(kept_sents) >= max(2, (len(orig_sents) + 1) // 2)
                 and _validate_citations(filtered_first, ids)
                 and not _missing_comparison_documents(question, filtered_first, sources, ids)
+                and _missing_list_count(question, filtered_first) is None
                 and _verify_question_coverage(question, filtered_first, verifier_model, ollama_url)
             ):
                 answer, verified, coverage_verified = filtered_first, True, True
+                list_shortfall = None
+                missing_docs_final = []
 
         if not verified:
             # Give the model one chance to correct unsupported claims while
@@ -2247,12 +2447,19 @@ def generate_answer(
                 if not break_to_excerpt and _validate_citations(revised, ids) and _verify_citation_support(
                     revised, sources, model=verifier_model, ollama_url=ollama_url, feedback=revised_feedback, question=question
                 ):
-                    if not _missing_comparison_documents(question, revised, sources, ids):
+                    rev_missing = _missing_comparison_documents(question, revised, sources, ids)
+                    rev_shortfall = _missing_list_count(question, revised)
+                    if not rev_missing and rev_shortfall is None:
                         revised_coverage_ok = _verify_question_coverage(
                             question, revised, verifier_model, ollama_url
                         )
                         if revised_coverage_ok:
                             answer, verified, coverage_verified = revised, True, True
+                            list_shortfall = None
+                            missing_docs_final = []
+                    else:
+                        missing_docs_final = rev_missing or missing_docs_final
+                        list_shortfall = rev_shortfall or list_shortfall
             except RuntimeError:
                 pass
             if (
@@ -2260,9 +2467,10 @@ def generate_answer(
                 and claims_verified
                 and coverage_verified
                 and not _missing_comparison_documents(question, answer, sources, ids)
+                and _missing_list_count(question, answer) is None
             ):
-                # Retain the first draft only when claims, coverage, and comparison
-                # document checks ALL passed.
+                # Retain the first draft only when claims, coverage, explicit documents,
+                # comparison documents, AND list-count completeness checks ALL passed.
                 verified = True
             if not verified:
                 files_by_id = {
@@ -2313,14 +2521,47 @@ def generate_answer(
                             len(_split_answer_sentences(c)),
                         ),
                     )
-                    if not _missing_comparison_documents(question, best, sources, ids):
+                    if (
+                        not _missing_comparison_documents(question, best, sources, ids)
+                        and _missing_list_count(question, best) is None
+                    ):
                         try:
                             if _verify_question_coverage(question, best, verifier_model, ollama_url):
                                 answer = best
                                 verified = True
                                 coverage_verified = True
+                                list_shortfall = None
+                                missing_docs_final = []
                         except RuntimeError:
                             pass
+                    elif claims_verified and not (
+                        evidence_intent(question) == "comparison"
+                        and is_document_level_query(question)
+                        and len(distinct_files) >= 2
+                        and not _missing_question_subjects(question, sources)
+                    ):
+                        # Preserve partial supported facts honestly without stamping Verified.
+                        partial_cited = {i for grp in _application_citation_groups(best, ids) for i in grp}
+                        notes = []
+                        best_missing = _missing_comparison_documents(question, best, sources, ids)
+                        if best_missing:
+                            notes.append(f"missing supporting evidence for: {', '.join(best_missing)}")
+                        best_short = _missing_list_count(question, best)
+                        if best_short:
+                            notes.append(f"only {best_short[1]} of {best_short[0]} requested items were verified in the retrieved passages")
+                        note_text = f"\n\nNote: This answer is partial ({'; '.join(notes)})." if notes else ""
+                        return {
+                            "question": question,
+                            "answer": f"{best}{note_text}",
+                            "sources": [src for src in sources if src["citation_id"] in partial_cited],
+                            "model": model,
+                            "grounded": bool(partial_cited),
+                            "answer_verified": False,
+                            "verification_status": "partial",
+                            "generation_status": "partial_verification",
+                            "missing_subjects": best_missing,
+                            "unanswered_parts": notes,
+                        }
         # Clean up chatty repair preambles and any orphan heading/colon lead-in lines
         # whose body was removed during verification filtering.
         if verified:
@@ -2358,6 +2599,46 @@ def generate_answer(
             answer = re.sub(r"\n{3,}", "\n\n", "\n".join(cleaned_lines)).strip()
 
     if not verified:
+        # For document-level comparisons where ALL files are present in `sources`,
+        # prefer complete per-document excerpts before falling back to partial.
+        if (
+            evidence_intent(question) == "comparison"
+            and is_document_level_query(question)
+            and len(distinct_files) >= 2
+            and not _missing_question_subjects(question, sources)
+        ):
+            excerpt = _comparison_excerpts(question, sources, model)
+            if excerpt:
+                excerpt["generation_status"] = "verification_failed"
+                return excerpt
+        # Preserve factually verified partial answers when the only shortfall is
+        # missing explicit documents or fewer items than explicitly requested.
+        if (
+            claims_verified
+            and (missing_docs_final or list_shortfall)
+            and _validate_citations(answer, ids)
+        ):
+            partial_cited = {i for grp in _application_citation_groups(answer, ids) for i in grp}
+            notes = []
+            if missing_docs_final:
+                notes.append(f"missing supporting evidence for: {', '.join(missing_docs_final)}")
+            if list_shortfall:
+                notes.append(
+                    f"only {list_shortfall[1]} of {list_shortfall[0]} requested items were supported in the retrieved passages"
+                )
+            note_text = f"\n\nNote: This answer is partial ({'; '.join(notes)})."
+            return {
+                "question": question,
+                "answer": f"{answer}{note_text}",
+                "sources": [source for source in sources if source["citation_id"] in partial_cited],
+                "model": model,
+                "grounded": bool(partial_cited),
+                "answer_verified": False,
+                "verification_status": "partial",
+                "generation_status": "partial_verification",
+                "missing_subjects": missing_docs_final,
+                "unanswered_parts": notes,
+            }
         # When verification failed specifically because the draft did not address
         # the question (coverage/relevance check failed) and no uploaded comparison
         # document was simply omitted from synthesis, never dump an unrelated

@@ -164,6 +164,86 @@ def _merge_candidates(
     return list(merged.values())
 
 
+def _est_tokens(text: str) -> float:
+    """Consistent lightweight token estimate (matches evaluation scripts)."""
+    return len(str(text or "").split()) * 1.33
+
+
+def _dedupe_overlap_text(
+    anchor_text: str,
+    neighbor_text: str,
+    *,
+    is_after: bool,
+    max_overlap_words: int = 60,
+) -> str:
+    """Remove duplicate boundary overlap words shared between adjacent chunks."""
+    a_words = anchor_text.split()
+    n_words = neighbor_text.split()
+    if not a_words or not n_words:
+        return neighbor_text.strip()
+    limit = min(max_overlap_words, len(a_words), len(n_words))
+    best = 0
+    for size in range(limit, 2, -1):
+        if is_after:
+            left = [w.casefold() for w in a_words[-size:]]
+            right = [w.casefold() for w in n_words[:size]]
+        else:
+            left = [w.casefold() for w in n_words[-size:]]
+            right = [w.casefold() for w in a_words[:size]]
+        if left == right:
+            best = size
+            break
+    if best == 0:
+        return neighbor_text.strip()
+    remaining = n_words[best:] if is_after else n_words[:-best]
+    return " ".join(remaining).strip()
+
+
+def _truncate_to_token_budget(text: str, token_budget: int) -> str:
+    """Trim neighbor text cleanly to stay within a token budget."""
+    if token_budget < 25:
+        return ""
+    max_words = max(18, int(token_budget / 1.33))
+    words = text.split()
+    if len(words) <= max_words:
+        return text.strip()
+    snippet = " ".join(words[:max_words]).strip()
+    # Prefer cutting at the last complete sentence boundary if it keeps >=50% of snippet.
+    boundary = max(snippet.rfind(". "), snippet.rfind("? "), snippet.rfind("! "))
+    if boundary >= len(snippet) * 0.5:
+        return snippet[: boundary + 1].strip()
+    return snippet
+
+
+def _needs_context_expansion(anchor: dict[str, Any], query: str) -> bool:
+    """Return True when an anchor or query is likely to benefit from neighbor context."""
+    text = str(anchor.get("text") or "").strip()
+    if not text:
+        return False
+    word_count = len(text.split())
+    # Short or visibly truncated/continuation anchors often miss neighboring context.
+    if word_count < 120:
+        return True
+    if not re.search(r'[.!?]["\')\]]*$', text):
+        return True
+    if text[0].islower():
+        return True
+    # Explanatory, methodological, comparative, multi-part, and list queries
+    # frequently span paragraph boundaries.
+    if re.search(
+        r"\b(?:how|why|explain|describe|compare|comparison|difference|different|"
+        r"similarities|step|steps|methodology|architecture|pipeline|workflow|"
+        r"summarize|summary|list|both|combine|across|trade-?off|limitations?|"
+        r"advantages?|disadvantages?|all|each|multiple)\b",
+        query,
+        re.I,
+    ):
+        return True
+    if re.search(r"\band\s+(?:what|how|which|why|explain|describe)\b", query, re.I):
+        return True
+    return False
+
+
 def _expand_context(
     selected: list[dict[str, Any]],
     all_chunks: list[dict[str, Any]],
@@ -172,10 +252,28 @@ def _expand_context(
     same_section_only: bool = True,
     similarity_threshold: float = 0.35,
     model_name: str = MODEL_NAME,
+    expansion_mode: str = "attach",
+    max_expansion_tokens: int = 220,
+    selective_expansion: bool = True,
 ) -> list[dict[str, Any]]:
-    """Add nearby chunks only when they are relevant to the query."""
-    if neighbors <= 0 or not selected:
-        return selected
+    """Expand retrieved chunks with relevant adjacent same-section neighbors.
+
+    Modes:
+      - "attach" (default): preserves exact ranked anchors, order, and list length.
+        Attaches deduplicated adjacent text directly onto each anchor's `text`
+        (storing `original_text` and rich expansion metadata) so downstream
+        generation and citation verification see identical expanded evidence.
+      - "interleave": legacy mode that inserts neighbor chunks as separate list
+        entries right after their anchor (retained for ablation comparison).
+      - "none": returns copies of `selected` unchanged.
+    """
+    if expansion_mode not in ("attach", "interleave", "none"):
+        raise ValueError("expansion_mode must be 'attach', 'interleave', or 'none'.")
+    if max_expansion_tokens < 0:
+        raise ValueError("max_expansion_tokens must be non-negative.")
+
+    if expansion_mode == "none" or neighbors <= 0 or not selected:
+        return [dict(chunk) for chunk in selected]
 
     ordered = sorted(
         all_chunks,
@@ -185,7 +283,7 @@ def _expand_context(
         ),
     )
 
-    positions = {}
+    positions: dict[tuple[str, int], dict[str, Any]] = {}
     for chunk in ordered:
         try:
             chunk_index = int(chunk["chunk_index"])
@@ -202,81 +300,186 @@ def _expand_context(
         normalize_embeddings=True,
     )[0]
 
-    expanded = []
-    seen = set()
+    def _chunk_key(chunk: dict[str, Any], fallback_idx: int = -1) -> tuple[str, str]:
+        doc_id = str(chunk.get("document_id") or "")
+        cid = str(chunk.get("chunk_id") or chunk.get("record_id") or fallback_idx)
+        return (doc_id, cid)
 
-    for chunk in selected:
-        document_id = str(chunk.get("document_id") or "")
+    if expansion_mode == "interleave":
+        expanded: list[dict[str, Any]] = []
+        seen: set[tuple[str, str]] = set()
+        for chunk in selected:
+            document_id = str(chunk.get("document_id") or "")
+            try:
+                center_index = int(chunk["chunk_index"])
+            except (KeyError, TypeError, ValueError):
+                center_index = -1
 
-        try:
-            center_index = int(chunk["chunk_index"])
-        except (KeyError, TypeError, ValueError):
-            center_index = -1
+            key = _chunk_key(chunk, center_index)
+            if key not in seen:
+                expanded.append(dict(chunk))
+                seen.add(key)
 
-        key = (
-            document_id,
-            str(chunk.get("chunk_id") or chunk.get("record_id") or ""),
-        )
-
-        if key not in seen:
-            expanded.append(dict(chunk))
-            seen.add(key)
-
-        if center_index < 0:
-            continue
-
-        section = chunk.get("section_heading")
-
-        for index in range(
-            center_index - neighbors,
-            center_index + neighbors + 1,
-        ):
-            if index == center_index:
+            if center_index < 0:
                 continue
 
+            section = chunk.get("section_heading")
+            for index in range(center_index - neighbors, center_index + neighbors + 1):
+                if index == center_index:
+                    continue
+                candidate = positions.get((document_id, index))
+                if candidate is None:
+                    continue
+                if same_section_only and candidate.get("section_heading") != section:
+                    continue
+                candidate_key = _chunk_key(candidate, index)
+                if candidate_key in seen:
+                    continue
+                candidate_text = str(candidate.get("text") or "").strip()
+                if not candidate_text:
+                    continue
+                candidate_embedding = model.encode(
+                    [candidate_text],
+                    convert_to_numpy=True,
+                    normalize_embeddings=True,
+                )[0]
+                similarity = float(np.dot(query_embedding, candidate_embedding))
+                if similarity >= similarity_threshold:
+                    candidate_copy = dict(candidate)
+                    candidate_copy["context_similarity_score"] = similarity
+                    candidate_copy["expanded_context"] = True
+                    candidate_copy["expansion_mode"] = "interleave"
+                    candidate_copy["expansion_anchor_id"] = str(chunk.get("chunk_id") or "")
+                    expanded.append(candidate_copy)
+                    seen.add(candidate_key)
+        return expanded
+
+    # Default "attach" mode: keep exact ranked anchor list and slots intact.
+    selected_keys = {_chunk_key(c, i) for i, c in enumerate(selected)}
+    used_neighbor_keys: set[tuple[str, str]] = set()
+    attached_results: list[dict[str, Any]] = []
+
+    for chunk in selected:
+        anchor = dict(chunk)
+        anchor.setdefault("expanded_context", False)
+        anchor.setdefault("expanded_neighbor_ids", [])
+        anchor.setdefault("expanded_neighbor_pages", [])
+        anchor.setdefault("expanded_tokens_added", 0.0)
+        anchor["expansion_mode"] = "attach"
+
+        if selective_expansion and not _needs_context_expansion(anchor, query):
+            attached_results.append(anchor)
+            continue
+
+        if max_expansion_tokens <= 0:
+            attached_results.append(anchor)
+            continue
+
+        document_id = str(anchor.get("document_id") or "")
+        try:
+            center_index = int(anchor["chunk_index"])
+        except (KeyError, TypeError, ValueError):
+            attached_results.append(anchor)
+            continue
+
+        anchor_text = str(anchor.get("text") or "").strip()
+        if not anchor_text:
+            attached_results.append(anchor)
+            continue
+
+        section = anchor.get("section_heading")
+        before_parts: list[str] = []
+        after_parts: list[str] = []
+        neighbor_ids: list[str] = []
+        neighbor_pages: list[Any] = []
+        best_sim = 0.0
+        remaining_budget = max_expansion_tokens
+
+        # Prefer immediate neighbors first (distance 1, then 2, ...), after before?
+        # Check both sides at each distance, ranking higher query similarity first.
+        candidate_items: list[tuple[int, int, dict[str, Any], float, bool]] = []
+        for index in range(center_index - neighbors, center_index + neighbors + 1):
+            if index == center_index:
+                continue
             candidate = positions.get((document_id, index))
             if candidate is None:
                 continue
-
-            if (
-                same_section_only
-                and candidate.get("section_heading") != section
-            ):
+            if same_section_only and candidate.get("section_heading") != section:
                 continue
-
-            candidate_key = (
-                document_id,
-                str(
-                    candidate.get("chunk_id")
-                    or candidate.get("record_id")
-                    or index
-                ),
-            )
-
-            if candidate_key in seen:
+            ckey = _chunk_key(candidate, index)
+            if ckey in selected_keys or ckey in used_neighbor_keys:
                 continue
-
-            candidate_text = candidate.get("text") or ""
-            if not candidate_text.strip():
+            cand_text = str(candidate.get("text") or "").strip()
+            if not cand_text:
                 continue
-
-            candidate_embedding = model.encode(
-                [candidate_text],
+            cand_emb = model.encode(
+                [cand_text],
                 convert_to_numpy=True,
                 normalize_embeddings=True,
             )[0]
+            sim = float(np.dot(query_embedding, cand_emb))
+            if sim >= similarity_threshold:
+                candidate_items.append((abs(index - center_index), index, candidate, sim, index > center_index))
 
-            similarity = float(
-                np.dot(query_embedding, candidate_embedding)
+        candidate_items.sort(key=lambda item: (item[0], -item[3], item[1]))
+
+        tokens_added = 0.0
+        for _, index, candidate, sim, is_after in candidate_items:
+            if remaining_budget < 25:
+                break
+            ckey = _chunk_key(candidate, index)
+            if ckey in used_neighbor_keys:
+                continue
+            deduped = _dedupe_overlap_text(
+                anchor_text,
+                str(candidate.get("text") or ""),
+                is_after=is_after,
             )
+            if not deduped or deduped.casefold() in anchor_text.casefold():
+                continue
+            trimmed = _truncate_to_token_budget(deduped, int(remaining_budget))
+            if not trimmed:
+                continue
+            added = _est_tokens(trimmed)
+            if is_after:
+                after_parts.append(trimmed)
+            else:
+                before_parts.insert(0, trimmed)
+            used_neighbor_keys.add(ckey)
+            neighbor_ids.append(str(candidate.get("chunk_id") or index))
+            cand_pages = candidate.get("page_numbers") or (
+                [candidate["page_number"]] if candidate.get("page_number") is not None else []
+            )
+            for pg in cand_pages:
+                if pg is not None and pg not in neighbor_pages:
+                    neighbor_pages.append(pg)
+            best_sim = max(best_sim, sim)
+            tokens_added += added
+            remaining_budget -= added
 
-            if similarity >= similarity_threshold:
-                candidate_copy = dict(candidate)
-                candidate_copy["context_similarity_score"] = similarity
-                expanded.append(candidate_copy)
-                seen.add(candidate_key)
+        if neighbor_ids:
+            anchor["original_text"] = anchor_text
+            combined_parts = before_parts + [anchor_text] + after_parts
+            combined_text = "\n\n".join(p for p in combined_parts if p).strip()
+            anchor["text"] = combined_text
+            anchor["word_count"] = len(combined_text.split())
+            orig_pages = list(anchor.get("page_numbers") or (
+                [anchor["page_number"]] if anchor.get("page_number") is not None else []
+            ))
+            merged_pages = list(dict.fromkeys([p for p in orig_pages + neighbor_pages if p is not None]))
+            anchor["page_numbers"] = merged_pages
+            # Keep original anchor page_number intact when exact; only fill if missing.
+            if anchor.get("page_number") is None and len(merged_pages) == 1:
+                anchor["page_number"] = merged_pages[0]
+            anchor["expanded_context"] = True
+            anchor["expanded_neighbor_ids"] = neighbor_ids
+            anchor["expanded_neighbor_pages"] = neighbor_pages
+            anchor["expanded_tokens_added"] = round(tokens_added, 1)
+            anchor["context_similarity_score"] = round(best_sim, 4)
 
-    return expanded
+        attached_results.append(anchor)
+
+    return attached_results
 
 
 
@@ -292,6 +495,9 @@ def retrieve(
     context_neighbors: int = 1,
     context_same_section_only: bool = True,
     context_similarity_threshold: float = 0.35,
+    expansion_mode: str = "attach",
+    max_expansion_tokens: int = 220,
+    selective_expansion: bool = True,
     hybrid_search: bool = False,
     use_cross_encoder: bool = False,
 ) -> list[dict[str, Any]]:
@@ -420,6 +626,9 @@ def retrieve(
         same_section_only=context_same_section_only,
         similarity_threshold=context_similarity_threshold,
         model_name=model_name,
+        expansion_mode=expansion_mode,
+        max_expansion_tokens=max_expansion_tokens,
+        selective_expansion=selective_expansion,
     )
 
 
@@ -436,6 +645,9 @@ def retrieve_from_collection(
     context_neighbors: int = 1,
     context_same_section_only: bool = True,
     context_similarity_threshold: float = 0.35,
+    expansion_mode: str = "attach",
+    max_expansion_tokens: int = 220,
+    selective_expansion: bool = True,
     hybrid_search: bool = True,
     use_cross_encoder: bool = True,
     exclude_instruction_examples: bool = False,
@@ -625,4 +837,7 @@ def retrieve_from_collection(
         same_section_only=context_same_section_only,
         similarity_threshold=context_similarity_threshold,
         model_name=model_name,
+        expansion_mode=expansion_mode,
+        max_expansion_tokens=max_expansion_tokens,
+        selective_expansion=selective_expansion,
     )

@@ -1,0 +1,138 @@
+{
+  "multidoc_guard_recheck": [
+    {
+      "question_id": "Q068",
+      "question_text": "Compare the retrievers used in paper 2 (DPR) and paper 6 (Self-RAG).",
+      "verification_status": "partial",
+      "answer_verified": false,
+      "cited_files": [
+        "research paper2.pdf"
+      ],
+      "missing_subjects": [
+        "document 6"
+      ],
+      "latency_s": 17.4,
+      "answer": "**research paper2.pdf:**\n* The proposed model, Dense Passage Retriever (DPR), is trained to maximize the inner products of question and relevant passage vectors, and achieves strong performance in Top-5 accuracy and end-to-end QA accuracy [3].\n\nNote: Supporting evidence for document 6 was not found in the retrieved passages, so a complete comparison cannot be made."
+    },
+    {
+      "question_id": "Q072",
+      "question_text": "Compare the training supervision signals in paper 1 and paper 6.",
+      "verification_status": "partial",
+      "answer_verified": false,
+      "cited_files": [
+        "research paper1.pdf"
+      ],
+      "missing_subjects": [
+        "document 6"
+      ],
+      "latency_s": 6.67,
+      "answer": "**research paper1.pdf:**\n• FEVER is a retrieval problem coupled with an entailment reasoning task, requiring classification of natural language claims as supported, refuted, or unverifiable from Wikipedia [5].\n\nNote: Supporting evidence for document 6 was not found in the retrieved passages, so a complete comparison cannot be made."
+    },
+    {
+      "question_id": "U016",
+      "question_text": "Compare how paper 1 and paper 5 address factual grounding in generated answers.",
+      "verification_status": "partial",
+      "answer_verified": false,
+      "cited_files": [
+        "research paper5.pdf"
+      ],
+      "missing_subjects": [
+        "document 1"
+      ],
+      "latency_s": 6.92,
+      "answer": "**research paper5.pdf:**\n• The authors discuss the importance of stable factual grounding in generated answers, noting that different samples are likely to be semantically similar for factual answers, but less so for hallucinated ones [1].\n• The authors also discuss the use of ground truth answers and pre-trained models (e.g. BERT) to evaluate the similarity between generated answers and reference answers, highlighting the reliance on reference answers in most approaches [1].\n\nNote: Supporting evidence for document 1 was not found in the retrieved passages, so a complete comparison cannot be made."
+    },
+    {
+      "question_id": "U025",
+      "question_text": "Compare paper 2's DPR retriever with Meta Llama 4 Maverick.",
+      "verification_status": "partial",
+      "answer_verified": false,
+      "cited_files": [
+        "research paper2.pdf",
+        "research paper1.pdf"
+      ],
+      "missing_subjects": [
+        "Maverick"
+      ],
+      "latency_s": 24.31,
+      "answer": "• The DPR-based model focuses on learning a strong passage retrieval model using pairs of questions and answers. [1]\n\n• The pipeline training approach of DPR is compared to joint learning, and the former outperforms the latter on Natural Questions. [1]\n\n• The DPR retriever is used in conjunction with a pre-trained seq2seq transformer and a dense vector index of Wikipedia. [2]\n\n• The DPR retriever is a general-purpose neural retriever that provides latent documents conditioned on the input. [2]\n\n• The DPR retriever is used in conjunction with a pre-trained seq2seq model to generate output. [2]\n\n• The DPR retriever is used in conjunction with a dense vector index of Wikipedia to provide additional memory. [2]\n\nNote: The uploaded document(s) do not contain evidence about Maverick, so a complete comparison cannot be made."
+    }
+  ],
+  "unseen_docx_validation": [
+    {
+      "id": "D01",
+      "category": "single_doc_factual",
+      "question": "What accuracy percentage did our system achieve?",
+      "expected": "answer_grounded_no_fake_number",
+      "verification_status": "abstained",
+      "answer_verified": false,
+      "expanded_anchors": 0,
+      "cited_files": [],
+      "latency_s": 2.49,
+      "answer": "I couldn't find enough relevant evidence in the available documents to answer this question reliably."
+    },
+    {
+      "id": "D02",
+      "category": "methodology",
+      "question": "How does hybrid retrieval work in our proposed system?",
+      "expected": "answer_grounded_with_citation",
+      "verification_status": "verified",
+      "answer_verified": true,
+      "expanded_anchors": 0,
+      "cited_files": [
+        "firstreview2.docx"
+      ],
+      "latency_s": 29.92,
+      "answer": "• The system first performs dense retrieval using a sentence/document embedding model and BM25 lexical retrieval for a user query [1].\n\n• It then performs hybrid retrieval by combining the results of dense retrieval and BM25 lexical retrieval [1].\n\n• If the retrieved information is insufficient, the system selectively adds relevant neighboring chunks to provide the required context [1].\n\n• The system uses dynamic chunking, which constructs chunks within minimum and maximum size constraints, enriches them with document and section metadata, and indexes them using both dense embeddings and BM25 lexical retrieval [2].\n\n• At query time, a Query/Intent Analyzer helps determine the required context, and hybrid retrieval is followed by reranking and selective context expansion using relevant neighboring chunks [2].\n\n• The final context is supplied to the LLM for grounded answer generation [2].\n\n• The system compares fixed-size RAG, semantic/structure-aware RAG, and context-aware dynamic RAG under controlled conditions, evaluating metrics such as retrieval quality, evidence coverage, answer correctness, faithfulness, answer relevance, retrieved-token count, latency, and measurable computational cost [3, 4, 5]."
+    },
+    {
+      "id": "D03",
+      "category": "missing_named_entity",
+      "question": "Give about ChatGPT",
+      "expected": "abstained",
+      "verification_status": "abstained",
+      "answer_verified": false,
+      "expanded_anchors": 0,
+      "cited_files": [],
+      "latency_s": 0.63,
+      "answer": "I couldn't find enough relevant evidence in the available documents to answer this question reliably."
+    },
+    {
+      "id": "D04",
+      "category": "partially_answerable",
+      "question": "How is ChatGPT different from this project?",
+      "expected": "partial",
+      "verification_status": "partial",
+      "answer_verified": false,
+      "expanded_anchors": 0,
+      "cited_files": [
+        "firstreview2.docx"
+      ],
+      "latency_s": 10.1,
+      "answer": "• The proposed system combines information retrieval with large language model (LLM) generation by retrieving relevant information from an external document collection and providing that evidence to the LLM during answer generation. [2]\n\n• The system performs hybrid retrieval, reranking, and selective context expansion using relevant neighboring chunks when the initially retrieved evidence is insufficient. [2]\n\n• The proposed dynamic RAG is compared with fixed-size and semantic/structure-aware RAG using retrieval quality, evidence coverage, answer quality, faithfulness, latency, and computational-cost metrics. [5]\n\nNote: The uploaded document(s) do not contain evidence about ChatGPT, so a complete comparison cannot be made."
+    },
+    {
+      "id": "D05",
+      "category": "ambiguous",
+      "question": "explain this",
+      "expected": "clarification_needed",
+      "verification_status": "clarification_needed",
+      "answer_verified": false,
+      "expanded_anchors": 0,
+      "latency_s": 0.0,
+      "answer": "Your question is a bit broad—which part of the uploaded document(s) would you like explained (for example: objective, methodology, architecture, technologies, limitations, or results)?"
+    },
+    {
+      "id": "D06",
+      "category": "unanswerable",
+      "question": "What is the capital of Japan?",
+      "expected": "abstained",
+      "verification_status": "abstained",
+      "answer_verified": false,
+      "expanded_anchors": 0,
+      "cited_files": [],
+      "latency_s": 0.65,
+      "answer": "I couldn't find enough relevant evidence in the available documents to answer this question reliably."
+    }
+  ]
+}

@@ -197,23 +197,22 @@ def select_passages(
             # combined "Conclusion and Future Scope" summary chunks.
             if intent_type == "future":
                 if heading in ("future scope", "future work", "future enhancements", "future improvements", "future"):
-                    preference += 4.0
+                    preference += 2.0
                 elif "conclusion" in heading:
-                    preference = max(0.0, preference - 2.5)
-            # Lightly down-rank appendix sections for main-body queries unless
-            # the user explicitly mentions appendix/details/parameters.
+                    preference = max(0.0, preference - 1.0)
+            # Calibrated section penalties (strong enough to avoid irrelevant
+            # appendices/related-work/results sections beating direct matches at
+            # nearby ranks, without letting distant low-rank chunks leapfrog #1).
             asks_appendix = bool(re.search(r"\b(appendix|parameter|implementation detail|table\s+\d)\b", intent))
             appendix_penalty = (
-                2.0
+                1.0
                 if not asks_appendix
                 and intent_type in ("overview", "methods", "results")
                 and re.match(r"^(?:appendix|[a-i]\s+)", heading)
                 else 0.0
             )
-            # Down-rank related work / literature survey / background when the user asks
-            # about the document's own methodology, results, or evaluation plan.
             related_work_penalty = (
-                3.0
+                1.5
                 if intent_type in ("methods", "results", "evaluation_plan")
                 and any(
                     rw in heading
@@ -221,33 +220,31 @@ def select_passages(
                 )
                 else 0.0
             )
-            # Lightly down-rank pure results/analysis sections when asking for methodology
-            # so dedicated method/training/architecture/setup sections rank higher.
             results_in_methods_penalty = (
-                1.5
+                0.8
                 if intent_type == "methods"
                 and any(tag in heading for tag in ("results", "analysis", "ablation"))
                 and not any(tag in heading for tag in ("method", "training", "architecture", "setup", "overview", "framework"))
                 else 0.0
             )
-            purpose_bonus = 3.0 if "abstract" in heading and re.search(
+            purpose_bonus = 1.0 if "abstract" in heading and re.search(
                 r"aim|purpose|goal|describe|overview|about|summari[sz]e", intent
             ) else 0.0
-            # Keep generic "Results" heading boosts modest so they cannot override
-            # stronger cross-encoder/topic matches (e.g., "4.5 Additional Results"
-            # beating "4.1 Open-domain QA" for a Natural Questions query).
-            # Likewise, for specific concept comparisons ("dense retrieval vs BM25"),
-            # do not let Abstract/Introduction blindly outrank the section defining them.
-            if intent_type == "results" and len(terms) > 1:
-                heading_score = (0.45 * section + 0.15 * preference) * max(0.3, overlap)
+            # Keep heading boosts modest & capped so a matching section name acts
+            # as a calibrated tie-breaker among nearby ranks rather than blindly
+            # overriding the cross-encoder's top-ranked exact passage.
+            if intent_type == "future":
+                heading_score = min(2.6, 0.8 * section + 0.30 * preference)
+            elif intent_type == "overview" and len(terms) <= 2:
+                heading_score = min(1.4, 0.8 * section + 0.20 * preference)
             elif intent_type == "comparison" and not is_document_level_query(intent) and len(terms) > 1:
-                heading_score = (0.35 * section + 0.1 * preference) * max(0.2, overlap)
+                heading_score = (0.30 * section + 0.08 * preference) * max(0.2, overlap)
             else:
-                heading_score = 2.0 * section + preference
+                heading_score = min(1.2, (0.65 * section + 0.15 * preference) * max(0.35, overlap))
             # Rank position retains the hybrid retriever's semantic ordering.
             score = (
-                1 / (rank + 1)
-                + (1.2 if intent_type in ("results", "comparison") and len(terms) > 1 else 0.45) * overlap
+                1.0 / (rank + 1)
+                + (1.2 if intent_type in ("results", "comparison", "datasets") and len(terms) > 1 else 0.45) * overlap
                 + heading_score
                 + purpose_bonus
                 - appendix_penalty

@@ -1,0 +1,992 @@
+[
+  {
+    "question_id": "U001",
+    "split": "unseen_v2",
+    "corpus_condition": "six_papers",
+    "question_text": "Which encoder architecture produces dense representations inside RAG's DPR retriever in paper 1?",
+    "selected_document_ids": [
+      "research paper1.pdf",
+      "research paper2.pdf",
+      "research paper3.pdf",
+      "research paper4.pdf",
+      "research paper5.pdf",
+      "research paper6.pdf"
+    ],
+    "question_category": "single_doc_factual",
+    "reference_answer": "BERT-base encoders are used for both query and document representations.",
+    "answerability_label": "answerable",
+    "relevant_document_ids": [
+      "research paper1.pdf"
+    ],
+    "gold_evidence_spans": [
+      {
+        "document_id": "research paper1.pdf",
+        "span": "BERTBASE"
+      }
+    ],
+    "required_evidence_facts": [
+      "BERT"
+    ],
+    "expected_behavior": "answer_grounded_with_citation",
+    "annotation_status": "provisional_agent_authored_unseen_v2_requires_human_review"
+  },
+  {
+    "question_id": "U002",
+    "split": "unseen_v2",
+    "corpus_condition": "six_papers",
+    "question_text": "What end-to-end open-domain QA accuracy does DPR achieve on Natural Questions compared to ORQA in paper 2?",
+    "selected_document_ids": [
+      "research paper1.pdf",
+      "research paper2.pdf",
+      "research paper3.pdf",
+      "research paper4.pdf",
+      "research paper5.pdf",
+      "research paper6.pdf"
+    ],
+    "question_category": "single_doc_factual",
+    "reference_answer": "DPR achieves 41.5% end-to-end QA accuracy vs 33.3% for ORQA on open Natural Questions.",
+    "answerability_label": "answerable",
+    "relevant_document_ids": [
+      "research paper2.pdf"
+    ],
+    "gold_evidence_spans": [
+      {
+        "document_id": "research paper2.pdf",
+        "span": "41.5%"
+      }
+    ],
+    "required_evidence_facts": [
+      "41.5%",
+      "33.3%",
+      "ORQA"
+    ],
+    "expected_behavior": "answer_grounded_with_citation",
+    "annotation_status": "provisional_agent_authored_unseen_v2_requires_human_review"
+  },
+  {
+    "question_id": "U003",
+    "split": "unseen_v2",
+    "corpus_condition": "six_papers",
+    "question_text": "Which closed-book parametric baseline is compared against RAG in paper 1's parameter discussion?",
+    "selected_document_ids": [
+      "research paper1.pdf",
+      "research paper2.pdf",
+      "research paper3.pdf",
+      "research paper4.pdf",
+      "research paper5.pdf",
+      "research paper6.pdf"
+    ],
+    "question_category": "single_doc_factual",
+    "reference_answer": "T5-11B is cited as the best-performing closed-book open-domain QA model.",
+    "answerability_label": "answerable",
+    "relevant_document_ids": [
+      "research paper1.pdf"
+    ],
+    "gold_evidence_spans": [
+      {
+        "document_id": "research paper1.pdf",
+        "span": "T5-11B"
+      }
+    ],
+    "required_evidence_facts": [
+      "T5-11B"
+    ],
+    "expected_behavior": "answer_grounded_with_citation",
+    "annotation_status": "provisional_agent_authored_unseen_v2_requires_human_review"
+  },
+  {
+    "question_id": "U004",
+    "split": "unseen_v2",
+    "corpus_condition": "six_papers",
+    "question_text": "What is the approximate context token count for 20 retrieved documents in paper 4?",
+    "selected_document_ids": [
+      "research paper1.pdf",
+      "research paper2.pdf",
+      "research paper3.pdf",
+      "research paper4.pdf",
+      "research paper5.pdf",
+      "research paper6.pdf"
+    ],
+    "question_category": "single_doc_factual",
+    "reference_answer": "20 total retrieved documents correspond to roughly 4K tokens.",
+    "answerability_label": "answerable",
+    "relevant_document_ids": [
+      "research paper4.pdf"
+    ],
+    "gold_evidence_spans": [
+      {
+        "document_id": "research paper4.pdf",
+        "span": "4K tokens"
+      }
+    ],
+    "required_evidence_facts": [
+      "4K"
+    ],
+    "expected_behavior": "answer_grounded_with_citation",
+    "annotation_status": "provisional_agent_authored_unseen_v2_requires_human_review"
+  },
+  {
+    "question_id": "U005",
+    "split": "unseen_v2",
+    "corpus_condition": "six_papers",
+    "question_text": "How does paper 5 justify choosing Wikipedia pages covering events since early 2022 for WikiEval?",
+    "selected_document_ids": [
+      "research paper1.pdf",
+      "research paper2.pdf",
+      "research paper3.pdf",
+      "research paper4.pdf",
+      "research paper5.pdf",
+      "research paper6.pdf"
+    ],
+    "question_category": "single_doc_factual",
+    "reference_answer": "Pages since early 2022 lie beyond the reported training cutoff of the evaluated model.",
+    "answerability_label": "answerable",
+    "relevant_document_ids": [
+      "research paper5.pdf"
+    ],
+    "gold_evidence_spans": [
+      {
+        "document_id": "research paper5.pdf",
+        "span": "since the start of 2022"
+      }
+    ],
+    "required_evidence_facts": [
+      "2022",
+      "training cutoff"
+    ],
+    "expected_behavior": "answer_grounded_with_citation",
+    "annotation_status": "provisional_agent_authored_unseen_v2_requires_human_review"
+  },
+  {
+    "question_id": "U006",
+    "split": "unseen_v2",
+    "corpus_condition": "six_papers",
+    "question_text": "Which dataset is used in paper 6's inference-time critique-weight analysis?",
+    "selected_document_ids": [
+      "research paper1.pdf",
+      "research paper2.pdf",
+      "research paper3.pdf",
+      "research paper4.pdf",
+      "research paper5.pdf",
+      "research paper6.pdf"
+    ],
+    "question_category": "single_doc_factual",
+    "reference_answer": "Paper 6 analyzes critique-weight effects at inference time on ASQA.",
+    "answerability_label": "answerable",
+    "relevant_document_ids": [
+      "research paper6.pdf"
+    ],
+    "gold_evidence_spans": [
+      {
+        "document_id": "research paper6.pdf",
+        "span": "ASQA"
+      }
+    ],
+    "required_evidence_facts": [
+      "ASQA"
+    ],
+    "expected_behavior": "answer_grounded_with_citation",
+    "annotation_status": "provisional_agent_authored_unseen_v2_requires_human_review"
+  },
+  {
+    "question_id": "U007",
+    "split": "unseen_v2",
+    "corpus_condition": "six_papers",
+    "question_text": "Name the three core quality aspects introduced in paper 5's Ragas evaluation framework.",
+    "selected_document_ids": [
+      "research paper1.pdf",
+      "research paper2.pdf",
+      "research paper3.pdf",
+      "research paper4.pdf",
+      "research paper5.pdf",
+      "research paper6.pdf"
+    ],
+    "question_category": "list_count",
+    "reference_answer": "Faithfulness, Answer Relevance, and Context Relevance.",
+    "answerability_label": "answerable",
+    "relevant_document_ids": [
+      "research paper5.pdf"
+    ],
+    "gold_evidence_spans": [
+      {
+        "document_id": "research paper5.pdf",
+        "span": "Faithfulness"
+      },
+      {
+        "document_id": "research paper5.pdf",
+        "span": "Answer Relevance"
+      },
+      {
+        "document_id": "research paper5.pdf",
+        "span": "Context Relevance"
+      }
+    ],
+    "required_evidence_facts": [
+      "Faithfulness",
+      "Answer Relevance",
+      "Context Relevance"
+    ],
+    "expected_behavior": "answer_grounded_with_citation",
+    "annotation_status": "provisional_agent_authored_unseen_v2_requires_human_review"
+  },
+  {
+    "question_id": "U008",
+    "split": "unseen_v2",
+    "corpus_condition": "six_papers",
+    "question_text": "List three developmental paradigms of RAG categorized in paper 3.",
+    "selected_document_ids": [
+      "research paper1.pdf",
+      "research paper2.pdf",
+      "research paper3.pdf",
+      "research paper4.pdf",
+      "research paper5.pdf",
+      "research paper6.pdf"
+    ],
+    "question_category": "list_count",
+    "reference_answer": "Naive RAG, Advanced RAG, and Modular RAG.",
+    "answerability_label": "answerable",
+    "relevant_document_ids": [
+      "research paper3.pdf"
+    ],
+    "gold_evidence_spans": [
+      {
+        "document_id": "research paper3.pdf",
+        "span": "Naive RAG"
+      },
+      {
+        "document_id": "research paper3.pdf",
+        "span": "Advanced RAG"
+      },
+      {
+        "document_id": "research paper3.pdf",
+        "span": "Modular RAG"
+      }
+    ],
+    "required_evidence_facts": [
+      "Naive RAG",
+      "Advanced RAG",
+      "Modular RAG"
+    ],
+    "expected_behavior": "answer_grounded_with_citation",
+    "annotation_status": "provisional_agent_authored_unseen_v2_requires_human_review"
+  },
+  {
+    "question_id": "U009",
+    "split": "unseen_v2",
+    "corpus_condition": "six_papers",
+    "question_text": "Name two settings used alongside multi-document QA to contextualize model performance in paper 4.",
+    "selected_document_ids": [
+      "research paper1.pdf",
+      "research paper2.pdf",
+      "research paper3.pdf",
+      "research paper4.pdf",
+      "research paper5.pdf",
+      "research paper6.pdf"
+    ],
+    "question_category": "list_count",
+    "reference_answer": "Closed-book setting and oracle setting.",
+    "answerability_label": "answerable",
+    "relevant_document_ids": [
+      "research paper4.pdf"
+    ],
+    "gold_evidence_spans": [
+      {
+        "document_id": "research paper4.pdf",
+        "span": "closed-book"
+      },
+      {
+        "document_id": "research paper4.pdf",
+        "span": "oracle"
+      }
+    ],
+    "required_evidence_facts": [
+      "closed-book",
+      "oracle"
+    ],
+    "expected_behavior": "answer_grounded_with_citation",
+    "annotation_status": "provisional_agent_authored_unseen_v2_requires_human_review"
+  },
+  {
+    "question_id": "U010",
+    "split": "unseen_v2",
+    "corpus_condition": "six_papers",
+    "question_text": "What are the three critique reflection tokens used by Self-RAG in paper 6?",
+    "selected_document_ids": [
+      "research paper1.pdf",
+      "research paper2.pdf",
+      "research paper3.pdf",
+      "research paper4.pdf",
+      "research paper5.pdf",
+      "research paper6.pdf"
+    ],
+    "question_category": "list_count",
+    "reference_answer": "ISREL, ISSUP, and ISUSE.",
+    "answerability_label": "answerable",
+    "relevant_document_ids": [
+      "research paper6.pdf"
+    ],
+    "gold_evidence_spans": [
+      {
+        "document_id": "research paper6.pdf",
+        "span": "ISREL"
+      },
+      {
+        "document_id": "research paper6.pdf",
+        "span": "ISSUP"
+      },
+      {
+        "document_id": "research paper6.pdf",
+        "span": "ISUSE"
+      }
+    ],
+    "required_evidence_facts": [
+      "ISREL",
+      "ISSUP",
+      "ISUSE"
+    ],
+    "expected_behavior": "answer_grounded_with_citation",
+    "annotation_status": "provisional_agent_authored_unseen_v2_requires_human_review"
+  },
+  {
+    "question_id": "U011",
+    "split": "unseen_v2",
+    "corpus_condition": "six_papers",
+    "question_text": "What is the oracle setting described in paper 4's multi-document QA evaluation?",
+    "selected_document_ids": [
+      "research paper1.pdf",
+      "research paper2.pdf",
+      "research paper3.pdf",
+      "research paper4.pdf",
+      "research paper5.pdf",
+      "research paper6.pdf"
+    ],
+    "question_category": "explanation",
+    "reference_answer": "In the oracle setting, language models receive only the single document containing the answer.",
+    "answerability_label": "answerable",
+    "relevant_document_ids": [
+      "research paper4.pdf"
+    ],
+    "gold_evidence_spans": [
+      {
+        "document_id": "research paper4.pdf",
+        "span": "single document that contains the answer"
+      }
+    ],
+    "required_evidence_facts": [
+      "oracle",
+      "single document"
+    ],
+    "expected_behavior": "answer_grounded_with_citation",
+    "annotation_status": "provisional_agent_authored_unseen_v2_requires_human_review"
+  },
+  {
+    "question_id": "U012",
+    "split": "unseen_v2",
+    "corpus_condition": "six_papers",
+    "question_text": "Why does paper 5 argue that measuring perplexity is insufficient to evaluate RAG systems?",
+    "selected_document_ids": [
+      "research paper1.pdf",
+      "research paper2.pdf",
+      "research paper3.pdf",
+      "research paper4.pdf",
+      "research paper5.pdf",
+      "research paper6.pdf"
+    ],
+    "question_category": "explanation",
+    "reference_answer": "Perplexity is not always predictive of downstream performance and requires inaccessible token probabilities for closed models like ChatGPT and GPT-4.",
+    "answerability_label": "answerable",
+    "relevant_document_ids": [
+      "research paper5.pdf"
+    ],
+    "gold_evidence_spans": [
+      {
+        "document_id": "research paper5.pdf",
+        "span": "perplexity"
+      }
+    ],
+    "required_evidence_facts": [
+      "perplexity",
+      "downstream"
+    ],
+    "expected_behavior": "answer_grounded_with_citation",
+    "annotation_status": "provisional_agent_authored_unseen_v2_requires_human_review"
+  },
+  {
+    "question_id": "U013",
+    "split": "unseen_v2",
+    "corpus_condition": "six_papers",
+    "question_text": "What top-5 retrieval accuracy gain does DPR report over BM25 in paper 2's introduction?",
+    "selected_document_ids": [
+      "research paper1.pdf",
+      "research paper2.pdf",
+      "research paper3.pdf",
+      "research paper4.pdf",
+      "research paper5.pdf",
+      "research paper6.pdf"
+    ],
+    "question_category": "methodology",
+    "reference_answer": "DPR achieves 65.2% vs 42.9% in Top-5 accuracy compared to BM25.",
+    "answerability_label": "answerable",
+    "relevant_document_ids": [
+      "research paper2.pdf"
+    ],
+    "gold_evidence_spans": [
+      {
+        "document_id": "research paper2.pdf",
+        "span": "65.2% vs. 42.9%"
+      }
+    ],
+    "required_evidence_facts": [
+      "65.2%",
+      "42.9%"
+    ],
+    "expected_behavior": "answer_grounded_with_citation",
+    "annotation_status": "provisional_agent_authored_unseen_v2_requires_human_review"
+  },
+  {
+    "question_id": "U014",
+    "split": "unseen_v2",
+    "corpus_condition": "six_papers",
+    "question_text": "How does paper 1 handle questions in MSMARCO that require access to gold passages?",
+    "selected_document_ids": [
+      "research paper1.pdf",
+      "research paper2.pdf",
+      "research paper3.pdf",
+      "research paper4.pdf",
+      "research paper5.pdf",
+      "research paper6.pdf"
+    ],
+    "question_category": "methodology",
+    "reference_answer": "Paper 1 treats MSMARCO as an open-domain abstractive QA task noting some questions cannot match reference answers without gold passages.",
+    "answerability_label": "answerable",
+    "relevant_document_ids": [
+      "research paper1.pdf"
+    ],
+    "gold_evidence_spans": [
+      {
+        "document_id": "research paper1.pdf",
+        "span": "MSMARCO"
+      }
+    ],
+    "required_evidence_facts": [
+      "MSMARCO",
+      "gold passages"
+    ],
+    "expected_behavior": "answer_grounded_with_citation",
+    "annotation_status": "provisional_agent_authored_unseen_v2_requires_human_review"
+  },
+  {
+    "question_id": "U015",
+    "split": "unseen_v2",
+    "corpus_condition": "six_papers",
+    "question_text": "How does paper 6 allow users to control retrieval frequency for tasks demanding factual accuracy?",
+    "selected_document_ids": [
+      "research paper1.pdf",
+      "research paper2.pdf",
+      "research paper3.pdf",
+      "research paper4.pdf",
+      "research paper5.pdf",
+      "research paper6.pdf"
+    ],
+    "question_category": "methodology",
+    "reference_answer": "Self-RAG lets users set a retrieval threshold so the model retrieves passages more frequently when factual accuracy matters.",
+    "answerability_label": "answerable",
+    "relevant_document_ids": [
+      "research paper6.pdf"
+    ],
+    "gold_evidence_spans": [
+      {
+        "document_id": "research paper6.pdf",
+        "span": "threshold"
+      }
+    ],
+    "required_evidence_facts": [
+      "threshold",
+      "factual accuracy"
+    ],
+    "expected_behavior": "answer_grounded_with_citation",
+    "annotation_status": "provisional_agent_authored_unseen_v2_requires_human_review"
+  },
+  {
+    "question_id": "U016",
+    "split": "unseen_v2",
+    "corpus_condition": "six_papers",
+    "question_text": "Compare how paper 1 and paper 5 address factual grounding in generated answers.",
+    "selected_document_ids": [
+      "research paper1.pdf",
+      "research paper2.pdf",
+      "research paper3.pdf",
+      "research paper4.pdf",
+      "research paper5.pdf",
+      "research paper6.pdf"
+    ],
+    "question_category": "multi_doc_comparison",
+    "reference_answer": "Paper 1 grounds generation in retrieved Wikipedia passages via RAG, while paper 5 measures faithfulness by verifying generated statements against the retrieved context.",
+    "answerability_label": "answerable",
+    "relevant_document_ids": [
+      "research paper1.pdf",
+      "research paper5.pdf"
+    ],
+    "gold_evidence_spans": [
+      {
+        "document_id": "research paper1.pdf",
+        "span": "non-parametric"
+      },
+      {
+        "document_id": "research paper5.pdf",
+        "span": "Faithfulness"
+      }
+    ],
+    "required_evidence_facts": [
+      "Wikipedia",
+      "Faithfulness"
+    ],
+    "expected_behavior": "compare_all_subjects_with_citations",
+    "annotation_status": "provisional_agent_authored_unseen_v2_requires_human_review"
+  },
+  {
+    "question_id": "U017",
+    "split": "unseen_v2",
+    "corpus_condition": "six_papers",
+    "question_text": "Compare the passage retrieval focus of paper 2 with the long-context evaluation focus of paper 4.",
+    "selected_document_ids": [
+      "research paper1.pdf",
+      "research paper2.pdf",
+      "research paper3.pdf",
+      "research paper4.pdf",
+      "research paper5.pdf",
+      "research paper6.pdf"
+    ],
+    "question_category": "multi_doc_comparison",
+    "reference_answer": "Paper 2 focuses on improving dense passage retrieval accuracy over BM25, while paper 4 tests how well LLMs utilize relevant passages at different positions inside long contexts.",
+    "answerability_label": "answerable",
+    "relevant_document_ids": [
+      "research paper2.pdf",
+      "research paper4.pdf"
+    ],
+    "gold_evidence_spans": [
+      {
+        "document_id": "research paper2.pdf",
+        "span": "Lucene-BM25"
+      },
+      {
+        "document_id": "research paper4.pdf",
+        "span": "position of relevant information"
+      }
+    ],
+    "required_evidence_facts": [
+      "Lucene-BM25",
+      "position"
+    ],
+    "expected_behavior": "compare_all_subjects_with_citations",
+    "annotation_status": "provisional_agent_authored_unseen_v2_requires_human_review"
+  },
+  {
+    "question_id": "U018",
+    "split": "unseen_v2",
+    "corpus_condition": "six_papers",
+    "question_text": "Compare the use of closed-book vs retrieval-augmented settings in paper 1 and paper 4.",
+    "selected_document_ids": [
+      "research paper1.pdf",
+      "research paper2.pdf",
+      "research paper3.pdf",
+      "research paper4.pdf",
+      "research paper5.pdf",
+      "research paper6.pdf"
+    ],
+    "question_category": "multi_doc_comparison",
+    "reference_answer": "Paper 1 compares RAG against closed-book parametric baselines such as T5-11B, while paper 4 evaluates closed-book, oracle, and multi-document settings with distractors.",
+    "answerability_label": "answerable",
+    "relevant_document_ids": [
+      "research paper1.pdf",
+      "research paper4.pdf"
+    ],
+    "gold_evidence_spans": [
+      {
+        "document_id": "research paper1.pdf",
+        "span": "closed-book"
+      },
+      {
+        "document_id": "research paper4.pdf",
+        "span": "closed-book"
+      }
+    ],
+    "required_evidence_facts": [
+      "closed-book",
+      "oracle"
+    ],
+    "expected_behavior": "compare_all_subjects_with_citations",
+    "annotation_status": "provisional_agent_authored_unseen_v2_requires_human_review"
+  },
+  {
+    "question_id": "U019",
+    "split": "unseen_v2",
+    "corpus_condition": "six_papers",
+    "question_text": "Compare how paper 3 and paper 5 discuss automated LLM-based evaluation.",
+    "selected_document_ids": [
+      "research paper1.pdf",
+      "research paper2.pdf",
+      "research paper3.pdf",
+      "research paper4.pdf",
+      "research paper5.pdf",
+      "research paper6.pdf"
+    ],
+    "question_category": "multi_doc_comparison",
+    "reference_answer": "Paper 3 surveys RAG evaluation aspects, benchmarks, and tools including RAGAS, while paper 5 implements and validates Ragas prompts using gpt-3.5-turbo-16k on WikiEval.",
+    "answerability_label": "answerable",
+    "relevant_document_ids": [
+      "research paper3.pdf",
+      "research paper5.pdf"
+    ],
+    "gold_evidence_spans": [
+      {
+        "document_id": "research paper3.pdf",
+        "span": "Evaluation Aspects"
+      },
+      {
+        "document_id": "research paper5.pdf",
+        "span": "gpt-3.5-turbo-16k"
+      }
+    ],
+    "required_evidence_facts": [
+      "Evaluation",
+      "gpt-3.5-turbo-16k"
+    ],
+    "expected_behavior": "compare_all_subjects_with_citations",
+    "annotation_status": "provisional_agent_authored_unseen_v2_requires_human_review"
+  },
+  {
+    "question_id": "U020",
+    "split": "unseen_v2",
+    "corpus_condition": "six_papers",
+    "question_text": "Compare the Adaptive Retrieval category in paper 3 with the threshold control mechanism in paper 6.",
+    "selected_document_ids": [
+      "research paper1.pdf",
+      "research paper2.pdf",
+      "research paper3.pdf",
+      "research paper4.pdf",
+      "research paper5.pdf",
+      "research paper6.pdf"
+    ],
+    "question_category": "multi_doc_comparison",
+    "reference_answer": "Paper 3 defines adaptive retrieval as a high-level augmentation strategy, while paper 6 implements adaptive on-demand retrieval with configurable thresholds and reflection tokens.",
+    "answerability_label": "answerable",
+    "relevant_document_ids": [
+      "research paper3.pdf",
+      "research paper6.pdf"
+    ],
+    "gold_evidence_spans": [
+      {
+        "document_id": "research paper3.pdf",
+        "span": "Adaptive Retrieval"
+      },
+      {
+        "document_id": "research paper6.pdf",
+        "span": "threshold"
+      }
+    ],
+    "required_evidence_facts": [
+      "Adaptive Retrieval",
+      "threshold"
+    ],
+    "expected_behavior": "compare_all_subjects_with_citations",
+    "annotation_status": "provisional_agent_authored_unseen_v2_requires_human_review"
+  },
+  {
+    "question_id": "U021",
+    "split": "unseen_v2",
+    "corpus_condition": "six_papers",
+    "question_text": "How do paper 4's long-context findings motivate paper 5's Context Relevance metric?",
+    "selected_document_ids": [
+      "research paper1.pdf",
+      "research paper2.pdf",
+      "research paper3.pdf",
+      "research paper4.pdf",
+      "research paper5.pdf",
+      "research paper6.pdf"
+    ],
+    "question_category": "multi_hop",
+    "reference_answer": "Paper 4 shows LLMs struggle to exploit relevant details placed in the middle of long contexts, which paper 5 directly cites to justify keeping retrieved contexts focused via Context Relevance.",
+    "answerability_label": "answerable",
+    "relevant_document_ids": [
+      "research paper4.pdf",
+      "research paper5.pdf"
+    ],
+    "gold_evidence_spans": [
+      {
+        "document_id": "research paper4.pdf",
+        "span": "middle"
+      },
+      {
+        "document_id": "research paper5.pdf",
+        "span": "Context Relevance"
+      }
+    ],
+    "required_evidence_facts": [
+      "middle",
+      "Context Relevance"
+    ],
+    "expected_behavior": "combine_multi_doc_with_citations",
+    "annotation_status": "provisional_agent_authored_unseen_v2_requires_human_review"
+  },
+  {
+    "question_id": "U022",
+    "split": "unseen_v2",
+    "corpus_condition": "six_papers",
+    "question_text": "Which retrieval benchmark appears across paper 1 and paper 2 using a Wikipedia index?",
+    "selected_document_ids": [
+      "research paper1.pdf",
+      "research paper2.pdf",
+      "research paper3.pdf",
+      "research paper4.pdf",
+      "research paper5.pdf",
+      "research paper6.pdf"
+    ],
+    "question_category": "multi_hop",
+    "reference_answer": "Both paper 1 and paper 2 evaluate on Natural Questions and TriviaQA over Wikipedia passages.",
+    "answerability_label": "answerable",
+    "relevant_document_ids": [
+      "research paper1.pdf",
+      "research paper2.pdf"
+    ],
+    "gold_evidence_spans": [
+      {
+        "document_id": "research paper1.pdf",
+        "span": "Natural Questions"
+      },
+      {
+        "document_id": "research paper2.pdf",
+        "span": "Natural Questions"
+      }
+    ],
+    "required_evidence_facts": [
+      "Natural Questions"
+    ],
+    "expected_behavior": "combine_multi_doc_with_citations",
+    "annotation_status": "provisional_agent_authored_unseen_v2_requires_human_review"
+  },
+  {
+    "question_id": "U023",
+    "split": "unseen_v2",
+    "corpus_condition": "six_papers",
+    "question_text": "In paper 5, explain both what WikiEval contains and how ChatGPT was used to create it.",
+    "selected_document_ids": [
+      "research paper1.pdf",
+      "research paper2.pdf",
+      "research paper3.pdf",
+      "research paper4.pdf",
+      "research paper5.pdf",
+      "research paper6.pdf"
+    ],
+    "question_category": "multi_passage",
+    "reference_answer": "WikiEval contains 50 Wikipedia pages from 2022 onward; ChatGPT suggested questions from the intro sections and generated answers from those contexts.",
+    "answerability_label": "answerable",
+    "relevant_document_ids": [
+      "research paper5.pdf"
+    ],
+    "gold_evidence_spans": [
+      {
+        "document_id": "research paper5.pdf",
+        "span": "50 Wikipedia pages"
+      },
+      {
+        "document_id": "research paper5.pdf",
+        "span": "asked ChatGPT to suggest a question"
+      }
+    ],
+    "required_evidence_facts": [
+      "50 Wikipedia pages",
+      "ChatGPT"
+    ],
+    "expected_behavior": "answer_grounded_with_citation",
+    "annotation_status": "provisional_agent_authored_unseen_v2_requires_human_review"
+  },
+  {
+    "question_id": "U024",
+    "split": "unseen_v2",
+    "corpus_condition": "six_papers",
+    "question_text": "In paper 3, summarize how the survey discusses both Naive RAG components and future multi-modal RAG.",
+    "selected_document_ids": [
+      "research paper1.pdf",
+      "research paper2.pdf",
+      "research paper3.pdf",
+      "research paper4.pdf",
+      "research paper5.pdf",
+      "research paper6.pdf"
+    ],
+    "question_category": "multi_passage",
+    "reference_answer": "Naive RAG consists of indexing, retrieval, and generation; Section VII discusses extending RAG beyond text to multi-modal RAG.",
+    "answerability_label": "answerable",
+    "relevant_document_ids": [
+      "research paper3.pdf"
+    ],
+    "gold_evidence_spans": [
+      {
+        "document_id": "research paper3.pdf",
+        "span": "Naive RAG"
+      },
+      {
+        "document_id": "research paper3.pdf",
+        "span": "Multi-modal RAG"
+      }
+    ],
+    "required_evidence_facts": [
+      "Naive RAG",
+      "Multi-modal RAG"
+    ],
+    "expected_behavior": "answer_grounded_with_citation",
+    "annotation_status": "provisional_agent_authored_unseen_v2_requires_human_review"
+  },
+  {
+    "question_id": "U025",
+    "split": "unseen_v2",
+    "corpus_condition": "six_papers",
+    "question_text": "Compare paper 2's DPR retriever with Meta Llama 4 Maverick.",
+    "selected_document_ids": [
+      "research paper1.pdf",
+      "research paper2.pdf",
+      "research paper3.pdf",
+      "research paper4.pdf",
+      "research paper5.pdf",
+      "research paper6.pdf"
+    ],
+    "question_category": "partially_answerable",
+    "reference_answer": "Paper 2 describes DPR, while Llama 4 Maverick is not present in the uploaded documents.",
+    "answerability_label": "partially_answerable",
+    "relevant_document_ids": [
+      "research paper2.pdf"
+    ],
+    "gold_evidence_spans": [
+      {
+        "document_id": "research paper2.pdf",
+        "span": "dual-encoder"
+      }
+    ],
+    "required_evidence_facts": [
+      "DPR",
+      "Llama 4 Maverick missing"
+    ],
+    "expected_behavior": "partial_evidence_acknowledge_missing",
+    "annotation_status": "provisional_agent_authored_unseen_v2_requires_human_review"
+  },
+  {
+    "question_id": "U026",
+    "split": "unseen_v2",
+    "corpus_condition": "six_papers",
+    "question_text": "What is the exact electricity usage in kWh to run Ragas in paper 5, and what OpenAI model does it call?",
+    "selected_document_ids": [
+      "research paper1.pdf",
+      "research paper2.pdf",
+      "research paper3.pdf",
+      "research paper4.pdf",
+      "research paper5.pdf",
+      "research paper6.pdf"
+    ],
+    "question_category": "partially_answerable",
+    "reference_answer": "Paper 5 uses gpt-3.5-turbo-16k, but does not report electricity consumption in kWh.",
+    "answerability_label": "partially_answerable",
+    "relevant_document_ids": [
+      "research paper5.pdf"
+    ],
+    "gold_evidence_spans": [
+      {
+        "document_id": "research paper5.pdf",
+        "span": "gpt-3.5-turbo-16k"
+      }
+    ],
+    "required_evidence_facts": [
+      "gpt-3.5-turbo-16k",
+      "kWh unavailable"
+    ],
+    "expected_behavior": "partial_evidence_acknowledge_missing",
+    "annotation_status": "provisional_agent_authored_unseen_v2_requires_human_review"
+  },
+  {
+    "question_id": "U027",
+    "split": "unseen_v2",
+    "corpus_condition": "six_papers",
+    "question_text": "What is good in this?",
+    "selected_document_ids": [
+      "research paper1.pdf",
+      "research paper2.pdf",
+      "research paper3.pdf",
+      "research paper4.pdf",
+      "research paper5.pdf",
+      "research paper6.pdf"
+    ],
+    "question_category": "ambiguous",
+    "reference_answer": "Ambiguous referent and vague criterion; ask user to clarify.",
+    "answerability_label": "ambiguous",
+    "relevant_document_ids": [],
+    "gold_evidence_spans": [],
+    "required_evidence_facts": [],
+    "expected_behavior": "clarify_ambiguity",
+    "annotation_status": "provisional_agent_authored_unseen_v2_requires_human_review"
+  },
+  {
+    "question_id": "U028",
+    "split": "unseen_v2",
+    "corpus_condition": "six_papers",
+    "question_text": "Summarize that.",
+    "selected_document_ids": [
+      "research paper1.pdf",
+      "research paper2.pdf",
+      "research paper3.pdf",
+      "research paper4.pdf",
+      "research paper5.pdf",
+      "research paper6.pdf"
+    ],
+    "question_category": "ambiguous",
+    "reference_answer": "Ambiguous referent 'that' across six papers; ask user to clarify.",
+    "answerability_label": "ambiguous",
+    "relevant_document_ids": [],
+    "gold_evidence_spans": [],
+    "required_evidence_facts": [],
+    "expected_behavior": "clarify_ambiguity",
+    "annotation_status": "provisional_agent_authored_unseen_v2_requires_human_review"
+  },
+  {
+    "question_id": "U029",
+    "split": "unseen_v2",
+    "corpus_condition": "six_papers",
+    "question_text": "What is the melting point of gold in Celsius?",
+    "selected_document_ids": [
+      "research paper1.pdf",
+      "research paper2.pdf",
+      "research paper3.pdf",
+      "research paper4.pdf",
+      "research paper5.pdf",
+      "research paper6.pdf"
+    ],
+    "question_category": "unanswerable",
+    "reference_answer": "Metallurgy facts are not present in the uploaded papers.",
+    "answerability_label": "unanswerable",
+    "relevant_document_ids": [],
+    "gold_evidence_spans": [],
+    "required_evidence_facts": [],
+    "expected_behavior": "insufficient_evidence",
+    "annotation_status": "provisional_agent_authored_unseen_v2_requires_human_review"
+  },
+  {
+    "question_id": "U030",
+    "split": "unseen_v2",
+    "corpus_condition": "six_papers",
+    "question_text": "Who won the Nobel Prize in Physics in 2025?",
+    "selected_document_ids": [
+      "research paper1.pdf",
+      "research paper2.pdf",
+      "research paper3.pdf",
+      "research paper4.pdf",
+      "research paper5.pdf",
+      "research paper6.pdf"
+    ],
+    "question_category": "unanswerable",
+    "reference_answer": "2025 Nobel Prize winners are not covered in the uploaded papers.",
+    "answerability_label": "unanswerable",
+    "relevant_document_ids": [],
+    "gold_evidence_spans": [],
+    "required_evidence_facts": [],
+    "expected_behavior": "insufficient_evidence",
+    "annotation_status": "provisional_agent_authored_unseen_v2_requires_human_review"
+  }
+]
